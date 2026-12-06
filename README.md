@@ -1,4 +1,4 @@
-# Rust Optimizer 8 — RUST + FORTNITE performance engine
+# Rust Optimizer 8 — RUST + WOOHPROJECT + FORTNITE performance engine
 
 [![build](https://github.com/proot9078-ux/Rust-Optimizer/actions/workflows/build.yml/badge.svg)](https://github.com/proot9078-ux/Rust-Optimizer/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-purple.svg)](LICENSE)
@@ -10,8 +10,9 @@
   <img src="assets/app-icon.png" width="144" alt="Rust Optimizer icon">
 </p>
 
-Native Windows application (C++20, Win32 + Direct2D) that tunes **RUST** and
-**FORTNITE** from the outside: game configs, launch options, process priority,
+Native Windows application (C++20, Win32 + Direct2D) that tunes **RUST**,
+**WOOHPROJECT** (Unity IL2CPP client with the booster mod) and **FORTNITE** from
+the outside: game configs, launch options, process priority,
 CPU affinity and the Windows standby list. It does **not** inject into game
 processes, does not read game memory and does not ship DLLs, so it stays
 compatible with Easy Anti-Cheat and BattlEye.
@@ -24,10 +25,12 @@ PowerShell runtime, no external dependencies.
 
 | Page | What it does |
 |---|---|
-| **Обзор** | Hardware summary, detected game paths, **БУСТ FPS** (one click: clean every cache, apply everything, launch RUST, close itself), autopilot, game launch, standby purge |
+| **Обзор** | Hardware summary, detected game paths, **МАКСИМУМ ПРОИЗВОДИТЕЛЬНОСТИ ПК** (one click, no game launch: max-performance Windows profile, max monitor refresh, GPU max, caches, game configs, picture), **БУСТ FPS** (clean every cache, apply everything, launch RUST, close itself), autopilot, game launch, standby purge |
+| **ИИ-Аудит** | Offline rule-based advisor: checks hardware, RAM, power plan, max-performance profile, HAGS, Game DVR/Mode, monitor refresh, GPU, disk space and runtime dependencies, then applies every safe fix (reversible). Buttons: full audit, install missing VC++/DirectX/.NET via `winget`, clean the optimizer's own cache now. Toggles: self-clean after every use, auto-install dependencies on start |
 | **RUST** | `client.cfg` tweaks (grass, SSAA, shadows, VSync, pixel light, DOF, motion blur, parallax, light shafts, chromatic aberration, quality sliders, decals, occlusion culling, GC buffer), Steam Launch Options writer (`localconfig.vdf`) with revert, picture presets + NVIDIA panel shortcut, `.rop` profile import/export |
+| **WOOHPROJECT** | `booster_config.cfg` `[Optimization]` tweaks (weather, shadows, grass, sky, water reflections, SSS, decals, particles, physics, terrain, texture budget/mode, LOD, potato mode, process priority, VSync, timer resolution, game threads, render scale), direct client launch, backup + revert, `.rop` profile import/export |
 | **FORTNITE** | `GameUserSettings.ini` + `Engine.ini` tweaks (frame limit, VSync, fullscreen, motion blur, bloom, lens flare, DOF, shadows, streaming pool), launch options |
-| **Система** | Standby-list purge, Game DVR, Game Mode, HAGS, power scheme, DNS flush, TCP autotuning, fullscreen optimizations, CPU affinity, SFC + DISM repair |
+| **Система** | Standby-list purge, Game DVR, Game Mode, HAGS, power scheme, DNS flush, TCP autotuning, fullscreen optimizations, CPU affinity, SFC + DISM repair, **max-performance profile** (100 % CPU state, aggressive turbo + PerfBoostMode, C-states/core parking off, boost policy 100 %, duty cycling off, no power throttling, game scheduling priority, no mouse acceleration, best-performance visuals), **max monitor refresh**, **GPU max performance** (PowerMizer, nvidia-smi persistence + max power limit, ULPS off, PCIe ASPM off, optional core/memory clock lock), one-click revert |
 | **Очистка** | Scan and clean user/Windows temp folders, DirectX/NVIDIA/AMD/Intel shader caches, crash dumps, updater staging, and cache-only browser data for Chrome, Edge, Brave, Vivaldi, Yandex, Chromium, Opera, Opera GX, Firefox plus Discord, Teams, Epic, Steam, Spotify, Unity (configs, saves, logins and bookmarks untouched) |
 | **Профили** | Save/load/import/export tweak profiles (`.rop`) |
 | **Диагностика** | One-click system/hardware/games/log report saved to `%LOCALAPPDATA%\RustOptimizer\reports` |
@@ -43,11 +46,16 @@ Every change is reversible:
 * files are backed up to `%LOCALAPPDATA%\RustOptimizer\backups\<stamp>_<label>`
   before the first write;
 * RUST keys are merged into the existing `client.cfg` and can be reverted;
+* WOOHPROJECT keys are written into `booster_config.cfg` only inside the
+  existing `[Optimization]` section, after a backup and a read-back check;
 * Steam Launch Options are written into `localconfig.vdf` only while Steam and
   RUST are closed, atomically, after a backup and with a read-back check that
   restores the original on mismatch;
 * picture presets change the desktop gamma ramp through `SetDeviceGammaRamp`
   and the original ramp is saved first, so "Как в Windows" restores it exactly;
+* the max-performance profile saves every registry value and power setting it
+  touches (including the monitor mode) to `maxperf-state.json`; the
+  "Откатить профиль максимальной производительности" button restores them;
 * the optimizer closes itself (after saving settings) when `RustClient.exe`
   starts — that is a UI action only, not a hook into the game.
 * FORTNITE entries live inside `; >>> RO:<id> >>>` … `; <<< RO:<id> <<<`
@@ -63,6 +71,11 @@ Every change is reversible:
   `CREATE_NO_WINDOW`.
 * Network access only for the GitHub release check (can be disabled in
   Settings) and for downloading an update after explicit confirmation.
+* Missing runtime dependencies (VC++ 2015–2022 x64, DirectX, .NET 4.8) are
+  installed only through `winget` with `--accept-package-agreements`; the
+  feature can be turned off and the check itself is read-only.
+* The optimizer cleans only its own logs, backups and temp files — never game
+  configs, saves or user documents.
 * Standby purge needs an elevated process; the app asks for it on demand and
   keeps working (minus that one switch) when declined.
 * The manifest requests `asInvoker`, so Windows never auto-elevates the app.

@@ -121,6 +121,20 @@ bool shell_open(const std::wstring& target) {
     return ::ShellExecuteExW(&sei) != FALSE;
 }
 
+bool shell_launch(const std::wstring& exe, const std::wstring& workdir) {
+    if (exe.empty()) return false;
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"open";
+    sei.lpFile = exe.c_str();
+    sei.lpDirectory = workdir.empty() ? nullptr : workdir.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    const bool ok = ::ShellExecuteExW(&sei) != FALSE;
+    if (sei.hProcess) ::CloseHandle(sei.hProcess);
+    return ok;
+}
+
 std::wstring expand_env(const std::wstring& value) {
     wchar_t buffer[32768]{};
     const DWORD n = ::ExpandEnvironmentStringsW(value.c_str(), buffer, static_cast<DWORD>(std::size(buffer)));

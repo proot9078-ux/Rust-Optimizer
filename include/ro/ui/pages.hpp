@@ -8,6 +8,7 @@
 #include "ro/hardware.hpp"
 #include "ro/rust_tweaks.hpp"
 #include "ro/settings.hpp"
+#include "ro/wooh_tweaks.hpp"
 
 namespace ro::ui {
 
@@ -39,6 +40,7 @@ struct PageContext {
     const HardwareInfo* hw = nullptr;
     const cpu::Topology* cpu = nullptr;
     const GameInstall* rust = nullptr;
+    const GameInstall* wooh = nullptr;
     const GameInstall* fortnite = nullptr;
     const std::map<std::string, bool>* toggles = nullptr;
     bool admin = false;

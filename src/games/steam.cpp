@@ -39,12 +39,56 @@ std::vector<std::wstring> scan_drives() {
         const UINT type = ::GetDriveTypeW(root.c_str());
         if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE) continue;
         for (const wchar_t* sub : {L"Steam", L"SteamLibrary", L"Games\\Steam", L"Games\\SteamLibrary",
-                                   L"Program Files (x86)\\Steam", L"Program Files\\Steam"}) {
+                                   L"Program Files (x86)\\Steam", L"Program Files\\Steam", L"Games", L"Games\\Steam"}) {
             const std::wstring candidate = root + sub;
-            if (looks_like_library(candidate)) found.push_back(candidate);
+            if (looks_like_library(candidate) &&
+                std::find(found.begin(), found.end(), candidate) == found.end()) {
+                found.push_back(candidate);
+            }
         }
     }
     return found;
+}
+
+// Some installers register the game in "Apps & Features" but do not keep a
+// Steam library record (moved installs, portable copies). The uninstall key is
+// a cheap, reliable fallback on any PC.
+std::optional<std::wstring> uninstall_location(const wchar_t* display_filter) {
+    struct Root {
+        HKEY hive;
+        const wchar_t* path;
+    };
+    const Root roots[] = {
+        {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+    };
+    for (const auto& root : roots) {
+        HKEY key = nullptr;
+        if (::RegOpenKeyExW(root.hive, root.path, 0, KEY_READ, &key) != ERROR_SUCCESS) continue;
+        win::unique_hkey guard(key);
+        for (DWORD i = 0;; ++i) {
+            wchar_t name[256]{};
+            DWORD name_len = static_cast<DWORD>(std::size(name));
+            if (::RegEnumKeyExW(key, i, name, &name_len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+            wchar_t display[512]{};
+            DWORD display_len = sizeof(display);
+            DWORD type = 0;
+            if (::RegGetValueW(key, name, L"DisplayName", RRF_RT_REG_SZ, &type, display, &display_len) !=
+                ERROR_SUCCESS) {
+                continue;
+            }
+            if (!str::icontains(str::narrow(display), str::narrow(display_filter))) continue;
+            wchar_t location[MAX_PATH * 2]{};
+            DWORD location_len = sizeof(location);
+            if (::RegGetValueW(key, name, L"InstallLocation", RRF_RT_REG_SZ, &type, location, &location_len) ==
+                ERROR_SUCCESS) {
+                std::wstring text(location);
+                if (!text.empty()) return text;
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -162,6 +206,12 @@ Locator locate() {
         }
     }
 
+    // Always probe conventional library folders on every drive: a library can
+    // be missing from libraryfolders.vdf after a move or a partial Steam reset.
+    for (const auto& d : scan_drives()) {
+        loc.libraries.push_back(Library{d, L"drive scan"});
+    }
+
     // Deduplicate and drop entries that do not exist.
     std::vector<Library> unique;
     for (const auto& lib : loc.libraries) {
@@ -199,6 +249,22 @@ GameInstall find_rust(const Locator& loc, std::vector<std::string>* trace) {
     }
     note("Steam root: " + str::narrow(loc.steam_dir));
 
+    // Fast path: "Apps & Features" registration from any PC.
+    if (auto dir = uninstall_location(L"Rust")) {
+        const std::filesystem::path base(*dir);
+        for (const wchar_t* rel : {L"RustClient.exe", L"Rust\\RustClient.exe", L"common\\Rust\\RustClient.exe"}) {
+            const auto exe = base / rel;
+            if (!fsx::is_regular_file(exe)) continue;
+            install.valid = true;
+            install.exe_path = exe.wstring();
+            install.install_dir = exe.parent_path().wstring();
+            install.source = L"uninstall registry";
+            install.size_bytes = fsx::file_size(exe);
+            note("found by uninstall registry: " + str::narrow(exe.wstring()));
+            return install;
+        }
+    }
+
     for (const auto& lib : loc.libraries) {
         const auto steamapps = std::filesystem::path(lib.path) / L"steamapps";
         if (!fsx::is_directory(steamapps)) continue;
@@ -225,7 +291,20 @@ GameInstall find_rust(const Locator& loc, std::vector<std::string>* trace) {
         note("library checked, RUST absent: " + str::narrow(lib.path));
     }
 
-    // Last resort: bounded scan of the Steam root for RustClient.exe.
+    // Last resort: bounded scan of every library and of the Steam root for
+    // RustClient.exe. Handles renamed folders and moved installs.
+    for (const auto& lib : loc.libraries) {
+        if (auto found = fsx::find_file_under(std::filesystem::path(lib.path) / L"steamapps" / L"common",
+                                              L"RustClient.exe", L"Rust", 2)) {
+            install.valid = true;
+            install.exe_path = found->wstring();
+            install.install_dir = found->parent_path().wstring();
+            install.source = L"library scan";
+            install.size_bytes = fsx::file_size(*found);
+            note("found by library scan: " + str::narrow(found->wstring()));
+            return install;
+        }
+    }
     if (auto found = fsx::find_file_under(loc.steam_dir, L"RustClient.exe", L"Rust", 4)) {
         install.valid = true;
         install.exe_path = found->wstring();

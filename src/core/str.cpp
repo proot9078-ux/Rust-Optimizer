@@ -246,19 +246,22 @@ std::string fmt(const char* pattern, ...) {
 }
 
 std::wstring wfmt(const wchar_t* pattern, ...) {
-    wchar_t stack[1024];
-    va_list args;
-    va_start(args, pattern);
-    const int n = std::vswprintf(stack, sizeof(stack) / sizeof(wchar_t), pattern, args);
-    va_end(args);
-    if (n < 0) return {};
-    if (static_cast<std::size_t>(n) < sizeof(stack) / sizeof(wchar_t)) return std::wstring(stack, static_cast<std::size_t>(n));
-    std::wstring out(static_cast<std::size_t>(n) + 1, L'\0');
-    va_start(args, pattern);
-    std::vswprintf(out.data(), out.size(), pattern, args);
-    va_end(args);
-    out.resize(static_cast<std::size_t>(n));
-    return out;
+    // MSVC's vswprintf returns -1 (instead of the required length) when the
+    // buffer is too small, so grow the buffer and retry until the whole string
+    // fits. Previously anything longer than 1023 characters became empty.
+    std::wstring out(256, L'\0');
+    for (;;) {
+        va_list args;
+        va_start(args, pattern);
+        const int n = std::vswprintf(out.data(), out.size(), pattern, args);
+        va_end(args);
+        if (n >= 0 && static_cast<std::size_t>(n) < out.size()) {
+            out.resize(static_cast<std::size_t>(n));
+            return out;
+        }
+        if (out.size() >= 64 * 1024) return {};
+        out.resize(out.size() * 2);
+    }
 }
 
 std::string human_bytes(std::uint64_t bytes) {

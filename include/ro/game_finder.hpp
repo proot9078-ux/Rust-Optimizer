@@ -9,6 +9,7 @@ namespace ro {
 
 struct FindResult {
     GameInstall rust;
+    GameInstall wooh;      // WoohProject client (IL2CPP + booster mod)
     GameInstall fortnite;
     steam::Locator steam;
     std::vector<std::string> trace;  // step-by-step diagnostics for the UI

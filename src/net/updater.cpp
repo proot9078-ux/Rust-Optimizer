@@ -58,7 +58,9 @@ std::string find_checksum(std::string_view file_name, std::string_view sums_text
         const std::string name = str::trim(t.substr(split + 1));
         const std::size_t slash = name.find_last_of("/\\");
         const std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
-        if (base == file_name && hash.size() == 64) return hash;
+        // Windows file names are case-insensitive and checksum files are often
+        // generated on Linux with a different letter casing.
+        if (hash.size() == 64 && str::iequals(base, file_name)) return hash;
     }
     return {};
 }

@@ -4,11 +4,13 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <system_error>
+#include <thread>
 
 #include "ro/log.hpp"
 #include "ro/str.hpp"
@@ -79,24 +81,34 @@ bool write_text(const fs::path& p, std::string_view data) {
 }
 
 bool write_text_atomic(const fs::path& p, std::string_view data) {
-    const fs::path tmp = p.wstring() + L".tmp";
-    if (!write_text(tmp, data)) return false;
-    std::error_code ec;
-    fs::rename(tmp, p, ec);
-    if (ec) {
-        // Retry: some editors hold a lock on the destination; retry once after
-        // removing the destination.
-        fs::remove(p, ec);
-        ec.clear();
-        fs::rename(tmp, p, ec);
-    }
-    if (ec) {
-        log::error("write_text_atomic: rename failed for " + win_path(p) + ": " + ec.message());
+    if (p.empty()) return false;
+    // Write next to the destination so the final swap stays on one volume.
+    // The counter keeps concurrent writers from sharing a temp file.
+    static std::atomic<unsigned> sequence{0};
+    const fs::path tmp = fs::path(p.wstring() + L"." + std::to_wstring(::GetCurrentProcessId()) + L"-" +
+                                  std::to_wstring(sequence.fetch_add(1)) + L".tmp");
+    if (!write_text(tmp, data)) {
         std::error_code ignored;
         fs::remove(tmp, ignored);
         return false;
     }
-    return true;
+    // MoveFileExW(..., MOVEFILE_REPLACE_EXISTING) performs the replacement in
+    // one step, unlike std::filesystem::rename which fails on Windows when the
+    // target already exists. The previous implementation handled that failure
+    // by deleting the destination first - a window where the original file was
+    // gone and could not be written back (settings, client.cfg, booster.cfg).
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (::MoveFileExW(tmp.wstring().c_str(), p.wstring().c_str(),
+                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+        // Antivirus/indexers often hold a transient lock; retry briefly.
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    log::error("write_text_atomic: replace failed for " + win_path(p) + " (" + win::last_error_text() + ")");
+    std::error_code ignored;
+    fs::remove(tmp, ignored);
+    return false;
 }
 
 bool ensure_dir(const fs::path& p) {

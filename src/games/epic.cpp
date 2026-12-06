@@ -35,6 +35,44 @@ std::wstring strip_version_suffix(std::wstring name) {
     return name;
 }
 
+std::optional<std::wstring> uninstall_location() {
+    struct Root {
+        HKEY hive;
+        const wchar_t* path;
+    };
+    const Root roots[] = {
+        {HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+        {HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"},
+    };
+    for (const auto& root : roots) {
+        HKEY key = nullptr;
+        if (::RegOpenKeyExW(root.hive, root.path, 0, KEY_READ, &key) != ERROR_SUCCESS) continue;
+        win::unique_hkey guard(key);
+        for (DWORD i = 0;; ++i) {
+            wchar_t name[256]{};
+            DWORD name_len = static_cast<DWORD>(std::size(name));
+            if (::RegEnumKeyExW(key, i, name, &name_len, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+            wchar_t display[512]{};
+            DWORD display_len = sizeof(display);
+            DWORD type = 0;
+            if (::RegGetValueW(key, name, L"DisplayName", RRF_RT_REG_SZ, &type, display, &display_len) !=
+                ERROR_SUCCESS) {
+                continue;
+            }
+            if (!str::icontains(str::narrow(display), "Fortnite")) continue;
+            wchar_t location[MAX_PATH * 2]{};
+            DWORD location_len = sizeof(location);
+            if (::RegGetValueW(key, name, L"InstallLocation", RRF_RT_REG_SZ, &type, location, &location_len) ==
+                ERROR_SUCCESS) {
+                std::wstring text(location);
+                if (!text.empty()) return text;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 std::filesystem::path manifests_dir() { return launcher_data_dir() / L"Manifests"; }
@@ -146,13 +184,21 @@ GameInstall find_fortnite(std::vector<std::string>* trace) {
         if (complete(m, L"LauncherInstalled.dat")) return install;
     }
 
+    // "Apps & Features" registration: survives reinstalled launchers.
+    if (auto dir = uninstall_location()) {
+        Manifest m;
+        m.install_location = *dir;
+        if (complete(m, L"uninstall registry")) return install;
+    }
+
     // Fallback: conventional Epic Games folders on every drive.
     const DWORD drives = ::GetLogicalDrives();
     for (int i = 0; i < 26; ++i) {
         if ((drives & (1u << i)) == 0) continue;
         const std::wstring root = std::wstring(1, static_cast<wchar_t>(L'A' + i)) + L":\\";
         for (const wchar_t* sub : {L"Program Files\\Epic Games", L"Epic Games", L"Games\\Epic Games",
-                                   L"Program Files (x86)\\Epic Games"}) {
+                                   L"Program Files (x86)\\Epic Games", L"Games\\Fortnite", L"Fortnite",
+                                   L"Games"}) {
             const std::filesystem::path base = std::filesystem::path(root) / sub;
             if (!fsx::is_directory(base)) continue;
             if (auto exe = fsx::find_file_under(base, L"FortniteClient-Win64-Shipping.exe", L"Win64", 4)) {

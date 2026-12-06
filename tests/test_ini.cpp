@@ -55,6 +55,18 @@ TEST_CASE("quoted values are unquoted on read", "[ini]") {
     REQUIRE(ini.get("S", "Name") == "hello world");
 }
 
+TEST_CASE("quoted values are not rewritten when semantically unchanged", "[ini]") {
+    auto ini = IniFile::parse("[S]\nKey=\"true\"\n");
+    REQUIRE_FALSE(ini.set("S", "Key", "true"));
+    REQUIRE(ini.serialize().find("Key=\"true\"") != std::string::npos);
+}
+
+TEST_CASE("UTF-8 BOM does not hide the first section", "[ini]") {
+    const auto ini = IniFile::parse("\xEF\xBB\xBF[Optimization]\r\nDisableWeather=false\r\n");
+    REQUIRE(ini.has("Optimization", "DisableWeather"));
+    REQUIRE(ini.get("Optimization", "DisableWeather") == "false");
+}
+
 TEST_CASE("marked blocks can be written, replaced and removed", "[ini]") {
     auto ini = IniFile::parse("[SystemSettings]\nr.BloomQuality=1\n");
     REQUIRE(ini.set_marked_block("SystemSettings", "fortnite",

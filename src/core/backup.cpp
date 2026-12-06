@@ -49,6 +49,16 @@ bool add_file(const std::filesystem::path& backup_dir, const std::filesystem::pa
         error = "backup: cannot create " + str::narrow(backup_dir.wstring());
         return false;
     }
+    Manifest m = load(backup_dir).value_or(Manifest{});
+    // The backup directory name has one-second resolution, so two applies in the
+    // same second share a directory. The directory already holds the state
+    // before the first modification, which is what a revert must restore, so do
+    // not append another (already-modified) copy of the same file.
+    const std::string source_key = str::narrow(source.wstring());
+    const std::string current_sha = sha256_file(source);
+    for (const auto& existing_entry : m.entries) {
+        if (existing_entry.file == source_key) return true;
+    }
     std::wstring rel = source.filename().wstring();
     // Disambiguate identical file names coming from different folders
     // (GameUserSettings.ini + Engine.ini have distinct names, but be safe).
@@ -62,16 +72,15 @@ bool add_file(const std::filesystem::path& backup_dir, const std::filesystem::pa
         error = "backup: copy failed for " + str::narrow(source.wstring());
         return false;
     }
-    Manifest m = load(backup_dir).value_or(Manifest{});
     if (m.created.empty()) {
         m.created = fsx::time_stamp();
         m.app_version = kVersion;
         m.label = std::string(label);
     }
     Entry e;
-    e.file = str::narrow(source.wstring());
+    e.file = source_key;
     e.stamp = fsx::time_stamp();
-    e.original_sha256 = sha256_file(source);
+    e.original_sha256 = current_sha;
     e.backup_file = str::narrow(dest.filename().wstring());
     e.label = std::string(label);
     m.entries.push_back(std::move(e));
@@ -146,7 +155,13 @@ bool restore(const std::filesystem::path& backup_dir, std::string& error) {
         return false;
     }
     int restored = 0;
+    // A directory can hold several backups of the same file (repeated applies
+    // within one second). Restore the oldest one - the state before the first
+    // modification - instead of letting the newest, already-modified copy win.
+    std::vector<std::string> restored_paths;
     for (const auto& e : m->entries) {
+        if (std::find(restored_paths.begin(), restored_paths.end(), e.file) != restored_paths.end()) continue;
+        restored_paths.push_back(e.file);
         const auto src = backup_dir / str::widen(e.backup_file);
         const auto dst = std::filesystem::path(str::widen(e.file));
         if (!fsx::is_regular_file(src)) {

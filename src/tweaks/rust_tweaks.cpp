@@ -58,7 +58,9 @@ public:
     int set(std::string_view key, std::string_view value) {
         for (auto& l : lines_) {
             if (l.has_key && str::iequals(l.key, key)) {
-                if (l.value == value) return 0;
+                // "False" and "false" are the same setting: do not rewrite the
+                // file on every apply just because of letter casing.
+                if (str::iequals(l.value, value)) return 0;
                 l.value = std::string(value);
                 l.raw.clear();
                 return 1;
@@ -313,10 +315,11 @@ ApplyReport apply(const Paths& p, const Options& opt) {
         }
     }
 
+    const bool had_block = cfg.has_block();
     cfg.remove_block();
     cfg.append_block(append);
 
-    if (changed == 0 && append.empty() && !cfg.has_block()) {
+    if (changed == 0 && append.empty() && !had_block) {
         report.notes.push_back("client.cfg уже содержит все выбранные параметры");
         report.ok = true;
         return report;
@@ -330,7 +333,7 @@ ApplyReport apply(const Paths& p, const Options& opt) {
 
     // 2. Verify by re-reading: a truncated write would be a silent data loss.
     const auto verify = fsx::read_text(p.client_cfg);
-    if (!verify || verify->size() != text.size()) {
+    if (!verify || *verify != text) {
         report.notes.push_back("Проверка записи не удалась, восстанавливаю из бэкапа");
         std::string restore_error;
         const auto backup_file = backup_dir / p.client_cfg.filename();

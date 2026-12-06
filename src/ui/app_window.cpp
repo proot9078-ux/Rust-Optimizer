@@ -23,12 +23,16 @@
 #include "ro/backup.hpp"
 #include "ro/cleaner.hpp"
 #include "ro/diagnostics.hpp"
+#include "ro/deps.hpp"
 #include "ro/fs.hpp"
 #include "ro/game_finder.hpp"
 #include "ro/hardware.hpp"
+#include "ro/ai_advisor.hpp"
 #include "ro/icon.hpp"
 #include "ro/log.hpp"
+#include "ro/maintenance.hpp"
 #include "ro/memory.hpp"
+#include "ro/perf_mode.hpp"
 #include "ro/process.hpp"
 #include "ro/profiles.hpp"
 #include "ro/settings.hpp"
@@ -43,6 +47,7 @@
 #include "ro/version.hpp"
 #include "ro/visuals.hpp"
 #include "ro/win32.hpp"
+#include "ro/wooh_tweaks.hpp"
 #include "ro/win_repair.hpp"
 
 namespace ro::ui {
@@ -65,9 +70,10 @@ struct NavItem {
 };
 
 const NavItem kNav[] = {
-    {"overview", L"Обзор"},   {"rust", L"RUST"},         {"fortnite", L"FORTNITE"},
-    {"system", L"Система"},   {"cleaner", L"Очистка"},   {"diagnostics", L"Диагностика"},
-    {"profiles", L"Профили"}, {"settings", L"Настройки"}, {"logs", L"Логи"},
+    {"overview", L"Обзор"},   {"ai", L"ИИ-Аудит"},       {"rust", L"RUST"},         {"wooh", L"WOOH"},
+    {"fortnite", L"FORTNITE"}, {"system", L"Система"},   {"cleaner", L"Очистка"},
+    {"diagnostics", L"Диагностика"}, {"profiles", L"Профили"}, {"settings", L"Настройки"},
+    {"logs", L"Логи"},
 };
 
 struct Shared {
@@ -189,6 +195,24 @@ public:
             // Remove the previous build and abandoned staging folders.
             update::cleanup_stale(fsx::exe_path());
         }).detach();
+
+        // First-run dependency pass: a clean Windows install often misses
+        // VC++/DirectX. Install quietly in the background when the toggle is on.
+        bool auto_deps = true;
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            const auto it = state_->toggles.find("system.auto_deps");
+            if (it != state_->toggles.end()) auto_deps = it->second;
+        }
+        if (auto_deps) {
+            std::thread([state = state_]() {
+                const auto report = deps::ensure(true);
+                for (const auto& note : report.notes) log::info("deps: " + note);
+                if (report.installed > 0 && !state->closing.load() && state->hwnd) {
+                    ::PostMessageW(state->hwnd, WM_APP_REFRESH, 0, 0);
+                }
+            }).detach();
+        }
 
         start_update_check();
     }
@@ -485,6 +509,9 @@ private:
                 return 0;
             }
             case WM_CLOSE:
+                if (is_on("system", "self_clean")) {
+                    maintenance::clean_after_use();
+                }
                 state_->closing = true;
                 {
                     std::lock_guard<std::mutex> lock(state_->mutex);
@@ -539,6 +566,27 @@ private:
         save_settings_locked();
     }
 
+    // The detection worker replaces state_->games under the mutex, while the
+    // UI thread reads game paths on every click. Copy the entries under the
+    // lock instead of touching the strings directly - otherwise a concurrent
+    // assignment can tear a std::wstring and crash the process.
+    GameInstall snapshot_rust() {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return state_->games.rust;
+    }
+    GameInstall snapshot_wooh() {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return state_->games.wooh;
+    }
+    GameInstall snapshot_fortnite() {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return state_->games.fortnite;
+    }
+    std::wstring snapshot_steam_dir() {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return state_->games.steam.steam_dir;
+    }
+
     bool toggle(const std::string& page, const std::string& row, bool current) {
         std::lock_guard<std::mutex> lock(state_->mutex);
         const std::string key = page + "." + row;
@@ -571,6 +619,7 @@ private:
             ctx.hw = &state_->hw;
             ctx.cpu = &state_->cpu;
             ctx.rust = &state_->games.rust;
+            ctx.wooh = &state_->games.wooh;
             ctx.fortnite = &state_->games.fortnite;
             ctx.toggles = &state_->toggles;
             ctx.update_available = state_->update_available;
@@ -594,6 +643,16 @@ private:
             }
         }
         page_restored_ = true;
+        pages_dirty_ = false;
+        last_pages_build_ = std::chrono::steady_clock::now();
+    }
+
+    // build_pages() allocates a lot of strings, so it must not run on every
+    // paint. Rebuild only when the state changed or the live status is stale.
+    void maybe_refresh_pages() {
+        const auto now = std::chrono::steady_clock::now();
+        if (!pages_dirty_ && now - last_pages_build_ < std::chrono::milliseconds(900)) return;
+        refresh_pages();
     }
 
     // ---------------------------------------------------------------- render
@@ -638,7 +697,7 @@ private:
     void render() {
         ensure_target();
         if (!rt_) return;
-        refresh_pages();
+        maybe_refresh_pages();
 
         RECT rc{};
         ::GetClientRect(hwnd_, &rc);
@@ -1195,6 +1254,7 @@ private:
     void apply_page() {
         const Page& page = pages_[static_cast<std::size_t>(page_index_)];
         if (page.id == "rust") apply_rust();
+        else if (page.id == "wooh") apply_wooh();
         else if (page.id == "fortnite") apply_fortnite();
         else if (page.id == "system") apply_system();
         else if (page.id == "settings") apply_settings_page();
@@ -1270,6 +1330,42 @@ private:
         return o;
     }
 
+    wooh::Options wooh_options() {
+        wooh::Options o;
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        const auto get = [&](const char* id, bool fallback) {
+            const auto it = state_->toggles.find(std::string("wooh.") + id);
+            return it == state_->toggles.end() ? fallback : it->second;
+        };
+        o.weather_off = get("weather_off", true);
+        o.shadows_off = get("shadows_off", true);
+        o.grass_off = get("grass_off", true);
+        o.sky_off = get("sky_off", true);
+        o.sun_off = get("sun_off", false);
+        o.no_water_reflections = get("no_water_reflections", true);
+        o.shadows_near = get("shadows_near", false);
+        o.no_sss = get("no_sss", true);
+        o.no_gibs = get("no_gibs", true);
+        o.few_decals = get("few_decals", true);
+        o.light_particles = get("light_particles", true);
+        o.cheap_physics = get("cheap_physics", true);
+        o.terrain_low = get("terrain_low", true);
+        o.grass_distance_zero = get("grass_distance_zero", true);
+        o.texture_budget = get("texture_budget", true);
+        o.skin_unload = get("skin_unload", true);
+        o.memory_cleanup = get("memory_cleanup", true);
+        o.texture_mode_low = get("texture_mode_low", true);
+        o.aggressive_lod = get("aggressive_lod", true);
+        o.potato_mode = get("potato_mode", true);
+        o.high_priority = get("high_priority", true);
+        o.vsync_off = get("vsync_off", true);
+        o.timer_resolution = get("timer_resolution", true);
+        o.game_threads = get("game_threads", true);
+        o.light_players = get("light_players", false);
+        o.render_scale_085 = get("render_scale_085", true);
+        return o;
+    }
+
     fortnite::Options fortnite_options() {
         fortnite::Options o;
         std::lock_guard<std::mutex> lock(state_->mutex);
@@ -1292,7 +1388,7 @@ private:
     }
 
     void apply_rust() {
-        const auto exe = state_->games.rust.exe_path;
+        const auto exe = snapshot_rust().exe_path;
         if (exe.empty()) {
             set_status(L"RUST не найден — сначала выполните поиск игр");
             return;
@@ -1303,6 +1399,21 @@ private:
             for (const auto& note : report.notes) log::info("rust: " + note);
             if (report.ok) return L"client.cfg обновлён. Бэкап: " + str::widen(report.backup_dir);
             return L"Не удалось применить client.cfg — подробности в журнале";
+        }, true);
+    }
+
+    void apply_wooh() {
+        const auto exe = snapshot_wooh().exe_path;
+        if (exe.empty()) {
+            set_status(L"WOOHPROJECT не найден — сначала выполните поиск игр");
+            return;
+        }
+        const auto options = wooh_options();
+        run_async(L"Применяю booster_config.cfg…", [exe, options]() -> std::wstring {
+            const auto report = wooh::apply(wooh::resolve_paths(exe), options);
+            for (const auto& note : report.notes) log::info("wooh: " + note);
+            if (report.ok) return L"booster_config.cfg обновлён. Бэкап: " + str::widen(report.backup_dir);
+            return L"Не удалось применить booster_config.cfg — подробности в журнале";
         }, true);
     }
 
@@ -1327,12 +1438,41 @@ private:
         const bool tcp = is_on("system", "tcp_tuning");
         const bool power = is_on("system", "power_high");
         const bool affinity = is_on("system", "affinity");
+        const bool perf_profile = is_on("system", "perf_profile");
+        const bool max_refresh = is_on("system", "max_refresh");
+        const bool gpu_max = is_on("system", "gpu_max");
+        const bool gpu_lock = is_on("system", "gpu_lock_clocks");
+        const bool gpu_power = is_on("system", "gpu_power_limit");
+        const bool ulps_off = is_on("system", "ulps_off");
         const auto cpu = state_->cpu;
-        const auto rust_exe = state_->games.rust.exe_path;
-        const auto fn_exe = state_->games.fortnite.exe_path;
+        const auto ram = state_->hw.ram_bytes;
+        const auto gpu_vendor = state_->hw.gpu.vendor;
+        const auto rust_exe = snapshot_rust().exe_path;
+        const auto fn_exe = snapshot_fortnite().exe_path;
         run_async(L"Применяю системные твики…", [=]() -> std::wstring {
             int ok = 0;
             std::string error;
+            if (perf_profile) {
+                const auto report = perf_mode::apply(ram >= 16ull * 1024ull * 1024ull * 1024ull);
+                for (const auto& note : report.notes) log::info("perf: " + note);
+                if (report.ok) ++ok;
+            }
+            if (max_refresh) {
+                std::string detail;
+                if (perf_mode::set_max_refresh_rate(detail, error)) ++ok;
+                else log::info("perf: refresh rate unchanged: " + error);
+            }
+            if (gpu_max) {
+                std::vector<std::string> notes;
+                if (perf_mode::gpu_max_performance(gpu_vendor, gpu_lock, gpu_power, notes, error)) ++ok;
+                for (const auto& note : notes) log::info("perf: " + note);
+            }
+            if (ulps_off) {
+                std::vector<std::string> notes;
+                std::string ulps_error;
+                if (perf_mode::disable_gpu_ulps(notes, ulps_error)) ++ok;
+                for (const auto& note : notes) log::info("perf: " + note);
+            }
             if (purge) {
                 const auto r = mem::purge_standby_list();
                 if (r.ok) {
@@ -1394,7 +1534,9 @@ private:
         // busy flag: Rust config, Fortnite config, then the system switches.
         const auto rust_opt = rust_options();
         const auto fn_opt = fortnite_options();
-        const auto rust_exe = state_->games.rust.exe_path;
+        const auto wooh_opt = wooh_options();
+        const auto rust_exe = snapshot_rust().exe_path;
+        const auto wooh_exe = snapshot_wooh().exe_path;
         const bool purge = is_on("system", "purge_on_apply");
         const bool dvr_off = is_on("system", "dvr_off");
         const bool game_mode = is_on("system", "game_mode_on");
@@ -1402,13 +1544,26 @@ private:
         const bool hags = is_on("system", "hags_on");
         const bool dns = is_on("system", "dns_flush");
         const bool power = is_on("system", "power_high");
-        const auto fn_exe = state_->games.fortnite.exe_path;
+        const bool perf_profile = is_on("system", "perf_profile");
+        const bool max_refresh = is_on("system", "max_refresh");
+        const bool gpu_max = is_on("system", "gpu_max");
+        const bool gpu_lock = is_on("system", "gpu_lock_clocks");
+        const bool gpu_power = is_on("system", "gpu_power_limit");
+        const bool ulps_off = is_on("system", "ulps_off");
+        const auto ram = state_->hw.ram_bytes;
+        const auto gpu_vendor = state_->hw.gpu.vendor;
+        const auto fn_exe = snapshot_fortnite().exe_path;
 
         run_async(L"Применяю рекомендованный профиль…", [=]() -> std::wstring {
             int ok = 0;
             if (!rust_exe.empty()) {
                 const auto report = rust::apply(rust::resolve_paths(rust_exe), rust_opt);
                 for (const auto& note : report.notes) log::info("rust: " + note);
+                if (report.ok) ++ok;
+            }
+            if (!wooh_exe.empty()) {
+                const auto report = wooh::apply(wooh::resolve_paths(wooh_exe), wooh_opt);
+                for (const auto& note : report.notes) log::info("wooh: " + note);
                 if (report.ok) ++ok;
             }
             {
@@ -1431,6 +1586,27 @@ private:
             if (hags && system_tweaks::set_hags(true, error)) ++ok;
             if (dns && system_tweaks::flush_dns(error)) ++ok;
             if (power && system_tweaks::set_power_plan(true, error)) ++ok;
+            if (perf_profile) {
+                const auto report = perf_mode::apply(ram >= 16ull * 1024ull * 1024ull * 1024ull);
+                for (const auto& note : report.notes) log::info("perf: " + note);
+                if (report.ok) ++ok;
+            }
+            if (max_refresh) {
+                std::string detail;
+                if (perf_mode::set_max_refresh_rate(detail, error)) ++ok;
+                else log::info("perf: refresh rate unchanged: " + error);
+            }
+            if (gpu_max) {
+                std::vector<std::string> notes;
+                if (perf_mode::gpu_max_performance(gpu_vendor, gpu_lock, gpu_power, notes, error)) ++ok;
+                for (const auto& note : notes) log::info("perf: " + note);
+            }
+            if (ulps_off) {
+                std::vector<std::string> notes;
+                std::string ulps_error;
+                if (perf_mode::disable_gpu_ulps(notes, ulps_error)) ++ok;
+                for (const auto& note : notes) log::info("perf: " + note);
+            }
             if (fse_off) {
                 if (!rust_exe.empty() && system_tweaks::set_fullscreen_optimizations(rust_exe, false, error)) ++ok;
                 if (!fn_exe.empty() && system_tweaks::set_fullscreen_optimizations(fn_exe, false, error)) ++ok;
@@ -1442,7 +1618,7 @@ private:
 
     void execute(const std::string& id) {
         if (id == "detect") {
-            run_async(L"Ищу установки RUST и FORTNITE…", [this]() -> std::wstring {
+            run_async(L"Ищу установки RUST, WOOH и FORTNITE…", [this]() -> std::wstring {
                 GameCache cache(fsx::data_dir() / L"games-cache.json");
                 auto found = find_games(&cache, false);
                 {
@@ -1451,10 +1627,24 @@ private:
                 }
                 state_->progress = 100;
                 const bool rust = found.rust.valid;
+                const bool wooh = found.wooh.valid;
                 const bool fn = found.fortnite.valid;
-                return str::wfmt(L"Поиск завершён за %s: RUST %s, FORTNITE %s", str::widen(found.elapsed).c_str(),
-                                 rust ? L"найден" : L"не найден", fn ? L"найден" : L"не найден");
+                return str::wfmt(L"Поиск завершён за %s: RUST %s, WOOH %s, FORTNITE %s",
+                                 str::widen(found.elapsed).c_str(), rust ? L"найден" : L"не найден",
+                                 wooh ? L"найден" : L"не найден", fn ? L"найден" : L"не найден");
             });
+            return;
+        }
+        if (id == "launch_wooh") {
+            const auto wooh_install = snapshot_wooh();
+            const auto exe = wooh_install.exe_path;
+            if (exe.empty()) {
+                set_status(L"WOOHPROJECT не найден — сначала выполните поиск игр");
+                return;
+            }
+            const auto dir = wooh_install.install_dir;
+            if (win::shell_launch(exe, dir)) log::success("ui: launching WOOHPROJECT directly");
+            else set_status(L"Не удалось запустить WOOHPROJECT — проверьте папку клиента");
             return;
         }
         if (id == "launch_rust") {
@@ -1475,6 +1665,34 @@ private:
             });
             return;
         }
+        if (id == "ai_audit") {
+            run_async(L"ИИ проверяет компьютер и применяет безопасные улучшения…", []() -> std::wstring {
+                const auto report = ai_advisor::audit(true);
+                std::wstring text = report.summary();
+                for (const auto& f : report.findings) {
+                    if (f.warning) text += L" • " + f.title;
+                }
+                return text;
+            }, true);
+            return;
+        }
+        if (id == "deps_check") {
+            run_async(L"Проверяю и устанавливаю зависимости (VC++, DirectX, .NET)…", []() -> std::wstring {
+                const auto report = deps::ensure(true);
+                std::wstring text = report.ok ? L"Все зависимости установлены"
+                                              : L"Зависимости: установлено " + std::to_wstring(report.installed);
+                for (const auto& note : report.notes) text += L" • " + str::widen(note);
+                return text;
+            });
+            return;
+        }
+        if (id == "self_clean_now") {
+            run_async(L"Очищаю собственный кэш и старые бэкапы…", []() -> std::wstring {
+                const auto r = maintenance::clean_after_use();
+                return r.summary();
+            });
+            return;
+        }
         if (id == "flush_dns") {
             run_async(L"Сбрасываю DNS-кэш…", []() -> std::wstring {
                 std::string error;
@@ -1489,13 +1707,25 @@ private:
             return;
         }
         if (id == "open_rust_cfg") {
-            if (state_->games.rust.exe_path.empty()) {
+            const auto rust_install = snapshot_rust();
+            if (rust_install.exe_path.empty()) {
                 set_status(L"RUST не найден — сначала выполните поиск игр");
                 return;
             }
-            const auto paths = rust::resolve_paths(state_->games.rust.exe_path);
+            const auto paths = rust::resolve_paths(rust_install.exe_path);
             std::string error;
             if (!system_tweaks::open_config_folder(paths.cfg_dir.wstring(), error)) log::warn(error);
+            return;
+        }
+        if (id == "open_wooh_cfg") {
+            const auto wooh_install = snapshot_wooh();
+            if (wooh_install.exe_path.empty()) {
+                set_status(L"WOOHPROJECT не найден — сначала выполните поиск игр");
+                return;
+            }
+            const auto paths = wooh::resolve_paths(wooh_install.exe_path);
+            std::string error;
+            if (!system_tweaks::open_config_folder(paths.install_dir.wstring(), error)) log::warn(error);
             return;
         }
         if (id == "open_fortnite_cfg") {
@@ -1506,15 +1736,31 @@ private:
             return;
         }
         if (id == "revert_rust") {
-            if (state_->games.rust.exe_path.empty()) {
+            const auto rust_install = snapshot_rust();
+            if (rust_install.exe_path.empty()) {
                 set_status(L"RUST не найден — откатывать нечего");
                 return;
             }
-            const auto paths = rust::resolve_paths(state_->games.rust.exe_path);
+            const auto paths = rust::resolve_paths(rust_install.exe_path);
             run_async(L"Откатываю client.cfg…", [paths]() -> std::wstring {
                 const auto report = rust::revert(paths, {});
                 for (const auto& note : report.notes) log::info("rust: " + note);
                 return report.ok ? std::wstring(L"client.cfg восстановлен") : std::wstring(L"Откат не выполнен");
+            });
+            return;
+        }
+        if (id == "revert_wooh") {
+            const auto wooh_install = snapshot_wooh();
+            if (wooh_install.exe_path.empty()) {
+                set_status(L"WOOHPROJECT не найден — откатывать нечего");
+                return;
+            }
+            const auto paths = wooh::resolve_paths(wooh_install.exe_path);
+            run_async(L"Откатываю booster_config.cfg…", [paths]() -> std::wstring {
+                const auto report = wooh::revert(paths, {});
+                for (const auto& note : report.notes) log::info("wooh: " + note);
+                return report.ok ? std::wstring(L"booster_config.cfg восстановлен")
+                                 : std::wstring(L"Откат не выполнен");
             });
             return;
         }
@@ -1543,23 +1789,48 @@ private:
             }
             return;
         }
-        if (id == "profile_save_rust" || id == "profile_save_fortnite") {
-            const bool is_rust = id == "profile_save_rust";
+        if (id == "export_wooh") {
+            const auto exe = snapshot_wooh().exe_path;
+            if (exe.empty()) {
+                set_status(L"WOOHPROJECT не найден — профиль недоступен");
+                return;
+            }
+            const auto file = pick_save(L"WOOH-optimizer.rop", L"Профили Rust Optimizer (*.rop)\0*.rop\0");
+            if (file.empty()) return;
+            ProfileStore store(fsx::profile_dir());
             Profile p;
-            p.name = is_rust ? "RUST" : "FORTNITE";
-            p.game = is_rust ? "rust" : "fortnite";
-            p.options = is_rust ? rust::to_json(rust_options()) : fortnite::to_json(fortnite_options());
+            p.name = "WOOH";
+            p.game = "wooh";
+            p.options = wooh::to_json(wooh_options());
+            std::string error;
+            if (store.export_file(p, file, error)) {
+                set_status(L"Профиль WOOH сохранён: " + file.wstring());
+                log::success("profiles: exported wooh " + str::narrow(file.wstring()));
+            } else {
+                set_status(L"Экспорт не удался: " + str::widen(error));
+            }
+            return;
+        }
+        if (id == "profile_save_rust" || id == "profile_save_fortnite" || id == "profile_save_wooh") {
+            const bool is_rust = id == "profile_save_rust";
+            const bool is_wooh = id == "profile_save_wooh";
+            Profile p;
+            p.name = is_rust ? "RUST" : (is_wooh ? "WOOH" : "FORTNITE");
+            p.game = is_rust ? "rust" : (is_wooh ? "wooh" : "fortnite");
+            p.options = is_rust ? rust::to_json(rust_options())
+                                : (is_wooh ? wooh::to_json(wooh_options()) : fortnite::to_json(fortnite_options()));
             std::string error;
             ProfileStore store(fsx::profile_dir());
             if (store.save(p, error)) set_status(L"Профиль " + str::widen(p.name) + L" сохранён");
             else set_status(L"Профиль не сохранён: " + str::widen(error));
             return;
         }
-        if (id == "profile_load_rust" || id == "profile_load_fortnite") {
+        if (id == "profile_load_rust" || id == "profile_load_fortnite" || id == "profile_load_wooh") {
             const bool is_rust = id == "profile_load_rust";
+            const bool is_wooh = id == "profile_load_wooh";
             ProfileStore store(fsx::profile_dir());
             const auto all = store.load_all();
-            const std::string wanted = is_rust ? "RUST" : "FORTNITE";
+            const std::string wanted = is_rust ? "RUST" : (is_wooh ? "WOOH" : "FORTNITE");
             auto it = std::find_if(all.begin(), all.end(), [&](const Profile& p) { return p.name == wanted; });
             if (it == all.end()) {
                 set_status(L"Профиль " + str::widen(wanted) + L" не найден");
@@ -1588,6 +1859,34 @@ private:
                     set("rust", "shafts_off", "shafts_off", o.shafts_off);
                     set("rust", "chromatic_off", "chromatic_off", o.chromatic_off);
                     set("rust", "gc_buffer", "gc_buffer", o.gc_buffer);
+                } else if (is_wooh) {
+                    const auto o = wooh::from_json(opts);
+                    set("wooh", "weather_off", "weather_off", o.weather_off);
+                    set("wooh", "shadows_off", "shadows_off", o.shadows_off);
+                    set("wooh", "grass_off", "grass_off", o.grass_off);
+                    set("wooh", "sky_off", "sky_off", o.sky_off);
+                    set("wooh", "sun_off", "sun_off", o.sun_off);
+                    set("wooh", "no_water_reflections", "no_water_reflections", o.no_water_reflections);
+                    set("wooh", "shadows_near", "shadows_near", o.shadows_near);
+                    set("wooh", "no_sss", "no_sss", o.no_sss);
+                    set("wooh", "no_gibs", "no_gibs", o.no_gibs);
+                    set("wooh", "few_decals", "few_decals", o.few_decals);
+                    set("wooh", "light_particles", "light_particles", o.light_particles);
+                    set("wooh", "cheap_physics", "cheap_physics", o.cheap_physics);
+                    set("wooh", "terrain_low", "terrain_low", o.terrain_low);
+                    set("wooh", "grass_distance_zero", "grass_distance_zero", o.grass_distance_zero);
+                    set("wooh", "texture_budget", "texture_budget", o.texture_budget);
+                    set("wooh", "skin_unload", "skin_unload", o.skin_unload);
+                    set("wooh", "memory_cleanup", "memory_cleanup", o.memory_cleanup);
+                    set("wooh", "texture_mode_low", "texture_mode_low", o.texture_mode_low);
+                    set("wooh", "aggressive_lod", "aggressive_lod", o.aggressive_lod);
+                    set("wooh", "potato_mode", "potato_mode", o.potato_mode);
+                    set("wooh", "high_priority", "high_priority", o.high_priority);
+                    set("wooh", "vsync_off", "vsync_off", o.vsync_off);
+                    set("wooh", "timer_resolution", "timer_resolution", o.timer_resolution);
+                    set("wooh", "game_threads", "game_threads", o.game_threads);
+                    set("wooh", "light_players", "light_players", o.light_players);
+                    set("wooh", "render_scale_085", "render_scale_085", o.render_scale_085);
                 } else {
                     const auto o = fortnite::from_json(opts);
                     set("fortnite", "vsync_off", "vsync_off", o.vsync_off);
@@ -1739,7 +2038,7 @@ private:
             return;
         }
         if (id == "apply_launch_options" || id == "revert_launch_options") {
-            const auto steam_dir = state_->games.steam.steam_dir;
+            const auto steam_dir = snapshot_steam_dir();
             const unsigned ram_mb = static_cast<unsigned>(state_->hw.ram_bytes / (1024ull * 1024ull));
             const std::string vendor = state_->hw.gpu.vendor;
             const bool gc_4gb = state_->hw.ram_bytes >= 32ull * 1024ull * 1024ull * 1024ull;
@@ -1780,18 +2079,24 @@ private:
             });
             return;
         }
-        if (id == "auto_pilot" || id == "boost_fps") {
+        if (id == "auto_pilot" || id == "boost_fps" || id == "max_perf") {
             // "boost_fps" is the one-click maximum-FPS switch: every tweak,
             // every cache, power plan and launch options are forced on, then
             // RUST starts and the window closes itself. "auto_pilot" obeys the
-            // per-page toggles instead.
-            const bool boost = id == "boost_fps";
-            const auto exe = state_->games.rust.exe_path;
-            if (exe.empty()) {
-                set_status(L"RUST не найден — сначала выполните поиск игр");
+            // per-page toggles instead. "max_perf" does the same as boost but
+            // does not start the game: the whole PC is tuned for performance.
+            const bool boost = id != "auto_pilot";
+            const bool launch = id != "max_perf";
+            const auto rust_install = snapshot_rust();
+            const auto wooh_install = snapshot_wooh();
+            const auto exe = rust_install.exe_path;
+            const auto wooh_exe = wooh_install.exe_path;
+            if (exe.empty() && wooh_exe.empty() && launch) {
+                set_status(L"Игры не найдены — сначала выполните поиск");
                 return;
             }
             auto rust_opt = rust_options();
+            auto wooh_opt = wooh_options();
             if (boost) {
                 // Maximum-FPS preset regardless of the page switches.
                 rust_opt.grass_off = true;
@@ -1814,10 +2119,40 @@ private:
                 rust_opt.lowres = false;  // keep native resolution: no blur
                 rust_opt.gc_buffer = false;
                 rust_opt.gc_buffer_mb = state_->hw.ram_bytes >= 32ull * 1024ull * 1024ull * 1024ull ? 4096 : 2048;
+
+                // WoohProject: force every performance key on, but keep player
+                // models and the sun so visibility is not compromised.
+                wooh_opt.weather_off = true;
+                wooh_opt.shadows_off = true;
+                wooh_opt.grass_off = true;
+                wooh_opt.sky_off = true;
+                wooh_opt.sun_off = false;
+                wooh_opt.no_water_reflections = true;
+                wooh_opt.shadows_near = false;
+                wooh_opt.no_sss = true;
+                wooh_opt.no_gibs = true;
+                wooh_opt.few_decals = true;
+                wooh_opt.light_particles = true;
+                wooh_opt.cheap_physics = true;
+                wooh_opt.terrain_low = true;
+                wooh_opt.grass_distance_zero = true;
+                wooh_opt.texture_budget = true;
+                wooh_opt.skin_unload = true;
+                wooh_opt.memory_cleanup = true;
+                wooh_opt.texture_mode_low = true;
+                wooh_opt.aggressive_lod = true;
+                wooh_opt.potato_mode = true;
+                wooh_opt.high_priority = true;
+                wooh_opt.vsync_off = true;
+                wooh_opt.timer_resolution = true;
+                wooh_opt.game_threads = true;
+                wooh_opt.light_players = false;
+                wooh_opt.render_scale_085 = true;
             }
             const auto fn_opt = fortnite_options();
-            const auto fn_exe = state_->games.fortnite.exe_path;
-            const auto steam_dir = state_->games.steam.steam_dir;
+            const auto fn_exe = snapshot_fortnite().exe_path;
+            const auto wooh_dir = wooh_install.install_dir;
+            const auto steam_dir = snapshot_steam_dir();
             const unsigned ram_mb = static_cast<unsigned>(state_->hw.ram_bytes / (1024ull * 1024ull));
             const std::string vendor = state_->hw.gpu.vendor;
             const bool gc_4gb = state_->hw.ram_bytes >= 32ull * 1024ull * 1024ull * 1024ull;
@@ -1828,9 +2163,17 @@ private:
             const bool hags = boost || is_on("system", "hags_on");
             const bool dns = boost || is_on("system", "dns_flush");
             const bool power_high = boost || is_on("system", "power_high");
+            const bool perf_profile = boost || is_on("system", "perf_profile");
+            const bool max_refresh = boost || is_on("system", "max_refresh");
+            const bool gpu_max = boost || is_on("system", "gpu_max");
+            const bool gpu_lock = is_on("system", "gpu_lock_clocks");
+            const bool gpu_power = boost || is_on("system", "gpu_power_limit");
+            const bool ulps_off = boost || is_on("system", "ulps_off");
             const bool want_clean = boost || is_on("overview", "autopilot_clean");
             const bool want_visuals = boost || is_on("overview", "autopilot_visuals");
             const bool want_repair = !boost && is_on("overview", "repair_windows") && win_repair::is_admin();
+            const bool self_clean = is_on("system", "self_clean");
+            const bool auto_deps = is_on("system", "auto_deps");
             std::vector<std::string> clean_ids;
             std::string preset_id;
             {
@@ -1846,7 +2189,8 @@ private:
                 preset_id = state_->settings.image_preset;
             }
 
-            run_async(boost ? L"БУСТ FPS: чищу, применяю всё и запускаю RUST…"
+            run_async(boost ? (launch ? L"БУСТ FPS: чищу, применяю всё и запускаю RUST…"
+                                    : L"МАКСИМУМ ПК: настраиваю систему, GPU и графику…")
                             : L"Автопилот: чиню, чищу и запускаю RUST…",
                       [=, shared = state_]() -> std::wstring {
                           int ok = 0;
@@ -1873,25 +2217,59 @@ private:
                               }
                           }
 
-                          const auto rust_report = rust::apply(rust::resolve_paths(exe), rust_opt);
-                          for (const auto& note : rust_report.notes) log::info("rust: " + note);
-                          if (rust_report.ok) ++ok;
-                          else add_problem(L"client.cfg не обновлён.");
+                          if (!exe.empty()) {
+                              const auto rust_report = rust::apply(rust::resolve_paths(exe), rust_opt);
+                              for (const auto& note : rust_report.notes) log::info("rust: " + note);
+                              if (rust_report.ok) ++ok;
+                              else add_problem(L"client.cfg не обновлён.");
+                          }
+
+                          if (!wooh_exe.empty()) {
+                              const auto wooh_report = wooh::apply(wooh::resolve_paths(wooh_exe), wooh_opt);
+                              for (const auto& note : wooh_report.notes) log::info("wooh: " + note);
+                              if (wooh_report.ok) ++ok;
+                              else add_problem(L"booster_config.cfg не обновлён.");
+                          }
 
                           if (!fn_exe.empty()) {
                               const auto fn_report = fortnite::apply(fortnite::resolve_user_paths(), fn_opt);
                               for (const auto& note : fn_report.notes) log::info("fortnite: " + note);
                               if (fn_report.ok) ++ok;
                               else add_problem(L"Конфиги Fortnite не обновлены.");
-                          }
-
-                          std::string error;
+                          }                          std::string error;
                           if (dvr_off && system_tweaks::set_game_dvr(false, error)) ++ok;
                           if (game_mode && system_tweaks::set_game_mode(true, error)) ++ok;
                           if (hags && system_tweaks::set_hags(true, error)) ++ok;
                           if (dns && system_tweaks::flush_dns(error)) ++ok;
                           if (power_high && system_tweaks::set_power_plan(true, error)) ++ok;
-                          if (fse_off && system_tweaks::set_fullscreen_optimizations(exe, false, error)) ++ok;
+                          if (perf_profile) {
+                              const auto perf = perf_mode::apply(shared->hw.ram_bytes >= 16ull * 1024ull * 1024ull * 1024ull);
+                              for (const auto& note : perf.notes) log::info("perf: " + note);
+                              if (perf.ok) ++ok;
+                          }
+                          if (max_refresh) {
+                              std::string detail;
+                              if (perf_mode::set_max_refresh_rate(detail, error)) ++ok;
+                              else log::info("perf: refresh rate unchanged: " + error);
+                          }
+                          if (gpu_max) {
+                              std::vector<std::string> notes;
+                              if (perf_mode::gpu_max_performance(shared->hw.gpu.vendor, gpu_lock, gpu_power, notes,
+                                                                 error)) {
+                                  ++ok;
+                              }
+                              for (const auto& note : notes) log::info("perf: " + note);
+                          }
+                          if (ulps_off) {
+                              std::vector<std::string> notes;
+                              std::string ulps_error;
+                              if (perf_mode::disable_gpu_ulps(notes, ulps_error)) ++ok;
+                              for (const auto& note : notes) log::info("perf: " + note);
+                          }
+                          if (fse_off && !exe.empty() &&
+                              system_tweaks::set_fullscreen_optimizations(exe, false, error)) {
+                              ++ok;
+                          }
                           if (fse_off && !fn_exe.empty() &&
                               system_tweaks::set_fullscreen_optimizations(fn_exe, false, error)) {
                               ++ok;
@@ -1906,15 +2284,17 @@ private:
 
                           // Launch Options need Steam closed; this also reports back
                           // when the user has to close it first.
-                          const auto opts = steam_launch::apply(steam_dir, ram_mb, vendor, gc_4gb);
                           std::wstring opts_text;
-                          if (opts.ok && opts.changed) {
-                              ++ok;
-                              opts_text = L"Параметры запуска Steam обновлены.";
-                          } else if (opts.ok) {
-                              opts_text = L"Параметры запуска уже актуальны.";
-                          } else {
-                              opts_text = L"Параметры запуска пропущены: " + str::widen(opts.error) + L".";
+                          if (!steam_dir.empty()) {
+                              const auto opts = steam_launch::apply(steam_dir, ram_mb, vendor, gc_4gb);
+                              if (opts.ok && opts.changed) {
+                                  ++ok;
+                                  opts_text = L"Параметры запуска Steam обновлены.";
+                              } else if (opts.ok) {
+                                  opts_text = L"Параметры запуска уже актуальны.";
+                              } else {
+                                  opts_text = L"Параметры запуска пропущены: " + str::widen(opts.error) + L".";
+                              }
                           }
 
                           // Vivid picture: gamma ramp applied before the game
@@ -1939,20 +2319,60 @@ private:
                               }
                           }
 
-                          win::shell_open(L"steam://rungameid/252490");
-                          log::success("autopilot: launching RUST through Steam");
+                          if (auto_deps) {
+                              const auto dep = deps::ensure(true);
+                              if (dep.installed > 0) {
+                                  ++ok;
+                                  visual_text += L" Зависимости: установлено " +
+                                                 std::to_wstring(dep.installed) + L".";
+                              }
+                          }
+                          // Clean the optimizer's own logs/backups/temp files
+                          // so repeated use does not litter the disk.
+                          if (self_clean) {
+                              const auto cleaned = maintenance::clean_after_use();
+                              log::info("maintenance: " + str::narrow(cleaned.summary()));
+                          }
+
+                          std::wstring launch_text;
+                          if (!launch) {
+                              launch_text = L"Игра не запускалась — ПК готов к игре.";
+                          } else if (!wooh_exe.empty()) {
+                              if (win::shell_launch(wooh_exe, wooh_dir)) {
+                                  log::success("autopilot: launching WOOHPROJECT directly");
+                                  launch_text = L"WOOHPROJECT запускается.";
+                              } else {
+                                  launch_text = L"WOOHPROJECT не удалось запустить.";
+                              }
+                          } else {
+                              win::shell_open(L"steam://rungameid/252490");
+                              log::success("autopilot: launching RUST through Steam");
+                              launch_text = L"RUST запускается.";
+                          }
                           // tick() closes the window as soon as RustClient.exe
                           // appears, even if "close_on_launch" is switched off.
-                          shared->close_after_launch = true;
+                          if (launch) shared->close_after_launch = true;
 
-                          std::wstring status = (boost ? L"БУСТ FPS: " : L"Автопилот: ") +
+                          std::wstring status = (launch ? (boost ? L"БУСТ FPS: " : L"Автопилот: ")
+                                                        : L"МАКСИМУМ ПК: ") +
                                                 std::to_wstring(ok) + L" шагов применено. ";
-                          status += opts_text + L" " + visual_text + L" RUST запускается. ";
-                          status += L"Окно закроется само при появлении игры.";
+                          status += opts_text + L" " + visual_text + L" " + launch_text + L" ";
+                          if (launch) status += L"Окно закроется само при появлении игры.";
                           if (!problems.empty()) status += L" " + problems;
                           return status;
                       },
                       true);
+            return;
+        }
+
+        if (id == "revert_perf") {
+            run_async(L"Откатываю профиль максимальной производительности…", []() -> std::wstring {
+                std::string error;
+                if (perf_mode::revert(error)) {
+                    return std::wstring(L"Профиль откачен: настройки Windows, питания и монитора восстановлены");
+                }
+                return L"Откат профиля: " + str::widen(error);
+            }, true);
             return;
         }
     }
@@ -2096,6 +2516,8 @@ private:
     std::vector<Page> pages_;
     int page_index_ = 0;
     bool page_restored_ = false;
+    bool pages_dirty_ = true;
+    std::chrono::steady_clock::time_point last_pages_build_{};
     std::map<std::string, float> scroll_;
     std::map<std::string, float> scroll_target_;
     float page_anim_ = 1.0f;
@@ -2181,11 +2603,19 @@ int run(const StartOptions& options) {
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         const bool r = state->games.rust.valid;
+        const bool w = state->games.wooh.valid;
         const bool f = state->games.fortnite.valid;
-        if (r && f) state->status = L"Готово · RUST и FORTNITE найдены";
-        else if (r) state->status = L"Готово · найден RUST, FORTNITE не обнаружен";
-        else if (f) state->status = L"Готово · найден FORTNITE, RUST не обнаружен";
-        else state->status = L"Игры не найдены — проверьте установку Steam/Epic";
+        if (w) {
+            state->status = L"Готово · WOOHPROJECT найден — готов к бусту";
+        } else if (r && f) {
+            state->status = L"Готово · RUST и FORTNITE найдены";
+        } else if (r) {
+            state->status = L"Готово · найден RUST, FORTNITE не обнаружен";
+        } else if (f) {
+            state->status = L"Готово · найден FORTNITE, RUST не обнаружен";
+        } else {
+            state->status = L"Игры не найдены — проверьте установку Steam/Epic/Wooh";
+        }
     }
     ::PostMessageW(state->hwnd, WM_APP_REFRESH, 0, 0);
 

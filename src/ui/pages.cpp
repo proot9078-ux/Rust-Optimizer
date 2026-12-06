@@ -105,6 +105,32 @@ std::map<std::string, bool> default_toggles() {
         {"rust.maxdecals_off", true},
         {"rust.occlusion_on", true},
         {"rust.lowres", false},
+        {"wooh.weather_off", true},
+        {"wooh.shadows_off", true},
+        {"wooh.grass_off", true},
+        {"wooh.sky_off", true},
+        {"wooh.sun_off", false},
+        {"wooh.no_water_reflections", true},
+        {"wooh.shadows_near", false},
+        {"wooh.no_sss", true},
+        {"wooh.no_gibs", true},
+        {"wooh.few_decals", true},
+        {"wooh.light_particles", true},
+        {"wooh.cheap_physics", true},
+        {"wooh.terrain_low", true},
+        {"wooh.grass_distance_zero", true},
+        {"wooh.texture_budget", true},
+        {"wooh.skin_unload", true},
+        {"wooh.memory_cleanup", true},
+        {"wooh.texture_mode_low", true},
+        {"wooh.aggressive_lod", true},
+        {"wooh.potato_mode", true},
+        {"wooh.high_priority", true},
+        {"wooh.vsync_off", true},
+        {"wooh.timer_resolution", true},
+        {"wooh.game_threads", true},
+        {"wooh.light_players", false},
+        {"wooh.render_scale_085", true},
         {"fortnite.unlimited_fps", true},
         {"fortnite.vsync_off", true},
         {"fortnite.fullscreen", true},
@@ -124,6 +150,15 @@ std::map<std::string, bool> default_toggles() {
         {"system.power_high", true},
         {"system.tcp_tuning", false},
         {"system.affinity", false},
+        {"system.perf_profile", true},
+        {"system.max_refresh", true},
+        {"system.gpu_max", true},
+        {"system.gpu_power_limit", true},
+        {"system.ulps_off", true},
+        {"system.gpu_lock_clocks", false},
+        {"system.self_clean", true},
+        {"system.auto_deps", true},
+        {"system.auto_ai", false},
         {"settings.dark_theme", true},
         {"settings.check_updates", true},
         {"settings.minimize_on_apply", false},
@@ -181,6 +216,7 @@ std::vector<Page> build_pages(const PageContext& ctx) {
                                     : L"Обычный пользователь — часть функций потребует перезапуска с правами админа"));
         p.rows.push_back(section("games", L"ИГРЫ"));
         p.rows.push_back(info("rust", L"RUST", game_status(ctx.rust, L"RUST")));
+        p.rows.push_back(info("wooh", L"WOOHPROJECT", game_status(ctx.wooh, L"WOOHPROJECT")));
         p.rows.push_back(info("fortnite", L"FORTNITE", game_status(ctx.fortnite, L"FORTNITE")));
         p.rows.push_back(button("detect", L"Переискать игры", "detect", false));
 
@@ -198,15 +234,27 @@ std::vector<Page> build_pages(const PageContext& ctx) {
         p.rows.push_back(info("os", L"Система", ctx.hw ? ctx.hw->os_display : L"—"));
 
         p.rows.push_back(section("quick", L"БЫСТРЫЕ ДЕЙСТВИЯ"));
+        p.rows.push_back(button("ai_audit", L"ИИ-АУДИТ · ПРОВЕРИТЬ ВЕСЬ ПК", "ai_audit", true));
+        p.rows.push_back(note("ai_hint",
+                              L"Слабый офлайн-ИИ проверяет железо, память, питание, GPU, монитор, Game DVR/Mode, "
+                              L"диск и зависимости, затем сам включает всё безопасное. Решения детерминированные, "
+                              L"без интернета и без изменения частот/напряжений."));
+        p.rows.push_back(button("deps_check", L"Проверить и установить зависимости", "deps_check", false));
+        p.rows.push_back(button("max_perf", L"МАКСИМУМ ПРОИЗВОДИТЕЛЬНОСТИ ПК", "max_perf", true));
+        p.rows.push_back(note("max_perf_hint",
+                              L"Один клик без запуска игры: профиль максимальной производительности Windows "
+                              L"(турбо-буст, C-States и парковка ядер off, питание 100%, приоритет игр, "
+                              L"энергосбережение off), максимальная герцовка монитора, GPU на максимум, "
+                              L"чистка кэшей, client.cfg/booster_config.cfg по максимуму FPS и сочная картинка."));
         p.rows.push_back(button("boost", L"БУСТ FPS · ВСЁ · RUST · ЗАКРЫТЬСЯ", "boost_fps", true,
-                                ctx.rust && ctx.rust->valid));
+                                (ctx.rust && ctx.rust->valid) || (ctx.wooh && ctx.wooh->valid)));
         p.rows.push_back(note("boost_hint",
                               L"Один клик: чистка всех кэшей (браузеры, Discord, Epic, Steam, GPU), "
                               L"client.cfg по максимуму FPS, конфиги Fortnite, твики Windows, схема питания "
                               L"«Высокая производительность», параметры запуска Steam, сочная картинка, "
                               L"запуск RUST и автоматическое закрытие оптимизатора."));
         p.rows.push_back(button("autopilot", L"АВТОПИЛОТ · RUST · ЗАКРЫТЬСЯ", "auto_pilot", false,
-                                ctx.rust && ctx.rust->valid));
+                                (ctx.rust && ctx.rust->valid) || (ctx.wooh && ctx.wooh->valid)));
         p.rows.push_back(note("autopilot_hint",
                               L"Автопилот чинит систему, чистит кэш, применяет client.cfg и системные твики, "
                               L"записывает параметры запуска Steam, включает сочную картинку, запускает игру и "
@@ -227,10 +275,46 @@ std::vector<Page> build_pages(const PageContext& ctx) {
         p.rows.push_back(toggle_row("auto_purge", L"Очищать standby-список по таймеру",
                                     L"Каждые 15 минут освобождает кэш страниц. Требуются права администратора.",
                                     on(t, "overview", "auto_purge", false)));
+        p.rows.push_back(button("launch_wooh", L"Запустить WOOHPROJECT", "launch_wooh", true,
+                                ctx.wooh && ctx.wooh->valid));
         p.rows.push_back(button("launch_rust", L"Запустить RUST", "launch_rust", true,
                                 ctx.rust && ctx.rust->valid));
         p.rows.push_back(button("launch_fortnite", L"Запустить FORTNITE", "launch_fortnite", false,
                                 ctx.fortnite && ctx.fortnite->valid));
+        pages.push_back(std::move(p));
+    }
+
+    // ---------------------------------------------------------------------- ai
+    {
+        Page p;
+        p.id = "ai";
+        p.title = L"ИИ-Аудит";
+        p.subtitle = L"Офлайн-проверка всего компьютера и автоприменение безопасных оптимизаций";
+        p.has_apply = false;
+
+        p.rows.push_back(info("ai_what", L"Что это",
+                              L"Лёгкий детерминированный советник: железо, память, питание, GPU, монитор, "
+                              L"Game DVR/Mode, диск, зависимости. Не нейросеть и не интернет — работает "
+                              L"мгновенно и не трогает частоты/напряжения."));
+        p.rows.push_back(button("ai_audit", L"ПРОВЕРИТЬ И УЛУЧШИТЬ ВСЁ", "ai_audit", true));
+        p.rows.push_back(note("ai_note",
+                              L"ИИ применяет только обратимые и безопасные твики: схему питания, профиль "
+                              L"максимальной производительности, HAGS, Game Mode/DVR, максимальную герцовку, "
+                              L"лимит мощности GPU, ULPS, очистку standby. Всё можно откатить."));
+        p.rows.push_back(section("ai_maint", L"ОБСЛУЖИВАНИЕ"));
+        p.rows.push_back(button("deps_check", L"Проверить и установить зависимости", "deps_check", true));
+        p.rows.push_back(note("deps_note",
+                              L"Проверяет Visual C++ 2015–2022 x64, DirectX 9/11 и .NET Framework 4.8 и "
+                              L"ставит отсутствующее через winget. Если winget нет — подскажет, что установить."));
+        p.rows.push_back(button("self_clean_now", L"Очистить собственный кэш сейчас", "self_clean_now", false));
+        p.rows.push_back(toggle_row("self_clean", L"Самоочистка после каждого использования",
+                                    L"Удаляет старые логи, лишние бэкапы и временные файлы оптимизатора "
+                                    L"после буста, автопилота и при закрытии. Игровые конфиги не затрагиваются.",
+                                    on(t, "system", "self_clean")));
+        p.rows.push_back(toggle_row("auto_deps", L"Автоматически ставить зависимости при старте",
+                                    L"При каждом запуске тихо проверяет VC++/DirectX/.NET и доустанавливает "
+                                    L"недостающее через winget.",
+                                    on(t, "system", "auto_deps")));
         pages.push_back(std::move(p));
     }
 
@@ -334,6 +418,126 @@ std::vector<Page> build_pages(const PageContext& ctx) {
         pages.push_back(std::move(p));
     }
 
+    // -------------------------------------------------------------------- wooh
+    {
+        Page p;
+        p.id = "wooh";
+        p.title = L"WOOHPROJECT";
+        p.subtitle = L"booster_config.cfg и client.cfg клиента WoohProject (IL2CPP + booster)";
+        p.apply_label = L"Применить к booster_config.cfg";
+        const auto wp = ctx.wooh && ctx.wooh->valid
+                            ? wooh::resolve_paths(std::filesystem::path(ctx.wooh->exe_path))
+                            : wooh::Paths{};
+        p.rows.push_back(section("cfg", L"КОНФИГУРАЦИЯ"));
+        p.rows.push_back(info("path", L"booster_config.cfg",
+                              wp.booster_cfg.empty() ? std::wstring(L"WOOHPROJECT не найден — файл недоступен")
+                                                     : wp.booster_cfg.wstring()));
+        p.rows.push_back(info("client", L"client.cfg",
+                              wp.client_cfg.empty() ? std::wstring(L"—") : wp.client_cfg.wstring()));
+        p.rows.push_back(note("hint",
+                              L"Правятся только ключи секции [Optimization]. Перед записью всегда создаётся "
+                              L"резервная копия, запись проверяется повторным чтением."));
+
+        p.rows.push_back(section("world", L"МИР И РЕНДЕР"));
+        p.rows.push_back(toggle_row("weather_off", L"Отключить погоду  ·  DisableWeather",
+                                    L"Убирает дождь, снег и облака — меньше эффектов и стабильнее кадры.",
+                                    on(t, "wooh", "weather_off")));
+        p.rows.push_back(toggle_row("shadows_off", L"Отключить тени  ·  DisableShadows",
+                                    L"Самый весомый прирост FPS. Противники в тени видны хуже.",
+                                    on(t, "wooh", "shadows_off")));
+        p.rows.push_back(toggle_row("grass_off", L"Отключить траву  ·  DisableGrass",
+                                    L"Трава не рисуется, дальность обзора сохраняется.",
+                                    on(t, "wooh", "grass_off")));
+        p.rows.push_back(toggle_row("sky_off", L"Отключить небо  ·  DisableSky",
+                                    L"Упрощает фон и убирает объёмные облака.",
+                                    on(t, "wooh", "sky_off")));
+        p.rows.push_back(toggle_row("sun_off", L"Отключить солнце  ·  DisableSun",
+                                    L"Максимальный прирост, но сцена темнеет. Включайте осознанно.",
+                                    on(t, "wooh", "sun_off", false), true));
+        p.rows.push_back(toggle_row("no_water_reflections", L"Убрать отражения воды",
+                                    L"NoWaterReflections — экономит fill-rate на водоёмах.",
+                                    on(t, "wooh", "no_water_reflections")));
+        p.rows.push_back(toggle_row("shadows_near", L"Только ближние тени  ·  ShadowsNear",
+                                    L"Оставляет тени рядом с игроком, дальние отключает.",
+                                    on(t, "wooh", "shadows_near", false)));
+        p.rows.push_back(toggle_row("no_sss", L"Отключить подповерхностное рассеивание",
+                                    L"NoSss — кожа и листва дешевле в расчёте.",
+                                    on(t, "wooh", "no_sss")));
+        p.rows.push_back(toggle_row("no_gibs", L"Убрать эффекты попаданий",
+                                    L"NoGibs — меньше частиц и крови.",
+                                    on(t, "wooh", "no_gibs")));
+        p.rows.push_back(toggle_row("few_decals", L"Меньше декалей",
+                                    L"FewDecals — ограничивает следы пуль и крови.",
+                                    on(t, "wooh", "few_decals")));
+        p.rows.push_back(toggle_row("light_particles", L"Лёгкие частицы",
+                                    L"LightParticles — дешёвые эффекты дыма и искр.",
+                                    on(t, "wooh", "light_particles")));
+        p.rows.push_back(toggle_row("cheap_physics", L"Упрощённая физика",
+                                    L"CheapPhysics — меньше нагрузки на физику предметов.",
+                                    on(t, "wooh", "cheap_physics")));
+        p.rows.push_back(toggle_row("terrain_low", L"Качество рельефа в минимум",
+                                    L"TerrainQuality=0 — самый дешёвый ландшафт.",
+                                    on(t, "wooh", "terrain_low")));
+        p.rows.push_back(toggle_row("grass_distance_zero", L"Дальность травы 0",
+                                    L"GrassDistance=0 — дублирует DisableGrass на случай ручных правок.",
+                                    on(t, "wooh", "grass_distance_zero")));
+
+        p.rows.push_back(section("stream", L"ПАМЯТЬ И СТРИМИНГ"));
+        p.rows.push_back(toggle_row("texture_budget", L"Бюджет текстур  ·  TextureBudget",
+                                    L"Ограничивает видеопамять под текстуры, меньше подгрузок.",
+                                    on(t, "wooh", "texture_budget")));
+        p.rows.push_back(toggle_row("skin_unload", L"Выгружать скины",
+                                    L"SkinUnload — освобождает память от далёких скинов.",
+                                    on(t, "wooh", "skin_unload")));
+        p.rows.push_back(toggle_row("memory_cleanup", L"Очистка памяти  ·  MemoryCleanup",
+                                    L"Периодически освобождает неиспользуемую память клиента.",
+                                    on(t, "wooh", "memory_cleanup")));
+        p.rows.push_back(toggle_row("texture_mode_low", L"Режим текстур 2",
+                                    L"TextureMode=2 — низкое качество текстур, максимум FPS.",
+                                    on(t, "wooh", "texture_mode_low")));
+        p.rows.push_back(toggle_row("aggressive_lod", L"Агрессивный LOD  ·  AggressiveLod=2",
+                                    L"Раньше упрощает далёкие объекты.",
+                                    on(t, "wooh", "aggressive_lod")));
+
+        p.rows.push_back(section("frame", L"КАДРЫ И ПРОЦЕСС"));
+        p.rows.push_back(toggle_row("potato_mode", L"Potato Mode",
+                                    L"Общий агрессивный режим мода. Максимум FPS, минимум деталей.",
+                                    on(t, "wooh", "potato_mode")));
+        p.rows.push_back(toggle_row("high_priority", L"Высокий приоритет процесса",
+                                    L"HighProcessPriority — мод поднимает приоритет сам.",
+                                    on(t, "wooh", "high_priority")));
+        p.rows.push_back(toggle_row("vsync_off", L"Принудительно отключить VSync",
+                                    L"ForceVSyncOff — меньше задержка ввода.",
+                                    on(t, "wooh", "vsync_off")));
+        p.rows.push_back(toggle_row("timer_resolution", L"Высокое разрешение таймера",
+                                    L"TimerResolution — точнее кадровый таймер.",
+                                    on(t, "wooh", "timer_resolution")));
+        p.rows.push_back(toggle_row("game_threads", L"Многопоточность игры",
+                                    L"GameThreads — распределяет работу по ядрам.",
+                                    on(t, "wooh", "game_threads")));
+        p.rows.push_back(toggle_row("light_players", L"Упрощённые модели игроков",
+                                    L"LightPlayers — экономит FPS, но игроки выглядят проще. "
+                                    L"По умолчанию выключено ради видимости.",
+                                    on(t, "wooh", "light_players", false)));
+        p.rows.push_back(toggle_row("render_scale_085", L"Масштаб рендера 85%",
+                                    L"RenderScale=0.85 — баланс между чёткостью и FPS. "
+                                    L"Выключите, чтобы не менять текущее значение.",
+                                    on(t, "wooh", "render_scale_085")));
+
+        p.rows.push_back(section("actions", L"ДЕЙСТВИЯ"));
+        p.rows.push_back(button("launch", L"Запустить WOOHPROJECT", "launch_wooh", true,
+                                ctx.wooh && ctx.wooh->valid));
+        p.rows.push_back(button("open_cfg", L"Открыть папку клиента", "open_wooh_cfg", false,
+                                ctx.wooh && ctx.wooh->valid));
+        p.rows.push_back(button("revert", L"Откатить booster_config.cfg из бэкапа", "revert_wooh", false,
+                                ctx.wooh && ctx.wooh->valid));
+        p.rows.push_back(button("export", L"Экспорт профиля WOOH (.rop)", "export_wooh", false));
+        p.rows.push_back(note("launch_note",
+                              L"Клиент запускается напрямую из своей папки — Steam не требуется. "
+                              L"Если клиент уже запущен, сначала закройте его: мод читает конфиг при старте."));
+        pages.push_back(std::move(p));
+    }
+
     // ---------------------------------------------------------------- fortnite
     {
         Page p;
@@ -417,6 +621,38 @@ std::vector<Page> build_pages(const PageContext& ctx) {
         p.rows.push_back(toggle_row("game_mode_on", L"Включить Game Mode",
                                     L"Приоритет игрового потока при активном окне.",
                                     on(t, "system", "game_mode_on")));
+        p.rows.push_back(section("maxperf", L"МАКСИМУМ ПРОИЗВОДИТЕЛЬНОСТИ"));
+        p.rows.push_back(toggle_row("perf_profile", L"Профиль максимальной производительности",
+                                    L"Турбо-буст «агрессивно», C-States и парковка ядер выключены, питание 100%, "
+                                    L"приоритет игр, отключено энергосбережение и ускорение мыши. Все изменения "
+                                    L"запоминаются и откатываются одной кнопкой.",
+                                    on(t, "system", "perf_profile")));
+        p.rows.push_back(toggle_row("max_refresh", L"Максимальная частота обновления монитора",
+                                    L"Переключает дисплей на самый быстрый режим при текущем разрешении "
+                                    L"(60 → 144/165/240 Гц, если поддерживается). Предыдущий режим сохраняется.",
+                                    on(t, "system", "max_refresh")));
+        p.rows.push_back(toggle_row("gpu_max", L"GPU на максимальную производительность",
+                                    L"PowerMizer «prefer maximum performance», persistence mode nvidia-smi, "
+                                    L"PCIe ASPM off. Без изменения напряжений и лимитов температур.",
+                                    on(t, "system", "gpu_max")));
+        p.rows.push_back(toggle_row("gpu_power", L"Поднять лимит мощности GPU до максимума",
+                                    L"NVIDIA: nvidia-smi -pl на максимальный лимит, который сообщает карта "
+                                    L"(обычно +10–30 % к бусту). Прежний лимит сохраняется для отката.",
+                                    on(t, "system", "gpu_power_limit")));
+        p.rows.push_back(toggle_row("ulps_off", L"Отключить энергосбережение GPU (ULPS)",
+                                    L"Карта не засыпает между кадрами: убирает микро-фризы при выходе из "
+                                    L"меню/альт-таба. Для всех адаптеров в реестре; откатывается.",
+                                    on(t, "system", "ulps_off")));
+        p.rows.push_back(toggle_row("gpu_lock_clocks", L"Зафиксировать частоты ядра и памяти GPU на максимуме",
+                                    L"Только NVIDIA: nvidia-smi -lgc/-lmc на максимальные поддерживаемые частоты. "
+                                    L"Греется сильнее; на GeForce драйвер обычно отказывает — это безопасно.",
+                                    on(t, "system", "gpu_lock_clocks", false), true));
+        p.rows.push_back(button("revert_perf", L"Откатить профиль максимальной производительности",
+                                "revert_perf", false));
+        p.rows.push_back(note("maxperf_note",
+                              L"Разгон по частоте и напряжению выполняется в BIOS/UEFI и драйвере видеокарты — "
+                              L"из Windows без риска его не сделать. Профиль снимает все программные ограничения, "
+                              L"чтобы железо работало на своих максимальных штатных частотах."));
         p.rows.push_back(section("network", L"СЕТЬ"));
         p.rows.push_back(toggle_row("dns_flush", L"Сбросить DNS-кэш",
                                     L"DnsFlushResolverCache. Безопасно, не затрагивает настройки адаптеров.",
@@ -492,6 +728,8 @@ std::vector<Page> build_pages(const PageContext& ctx) {
         p.rows.push_back(info("dir", L"Папка профилей", fsx::profile_dir().wstring()));
         p.rows.push_back(button("save_rust", L"Сохранить профиль RUST", "profile_save_rust", true));
         p.rows.push_back(button("load_rust", L"Загрузить профиль RUST", "profile_load_rust", false));
+        p.rows.push_back(button("save_wooh", L"Сохранить профиль WOOH", "profile_save_wooh", false));
+        p.rows.push_back(button("load_wooh", L"Загрузить профиль WOOH", "profile_load_wooh", false));
         p.rows.push_back(button("save_fortnite", L"Сохранить профиль FORTNITE", "profile_save_fortnite", false));
         p.rows.push_back(button("load_fortnite", L"Загрузить профиль FORTNITE", "profile_load_fortnite", false));
         p.rows.push_back(section("files", L"ФАЙЛЫ"));

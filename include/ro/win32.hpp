@@ -42,6 +42,9 @@ std::wstring windows_build_string();
 bool relaunch_elevated(const std::wstring& extra_args);
 // Shell-executes a URI / file without a console window.
 bool shell_open(const std::wstring& target);
+// Launches an executable with an explicit working directory. Unity/BepInEx
+// clients expect their own folder as the current directory.
+bool shell_launch(const std::wstring& exe, const std::wstring& workdir);
 std::wstring expand_env(const std::wstring& value);
 bool set_dpi_awareness();
 

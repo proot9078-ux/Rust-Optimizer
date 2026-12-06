@@ -44,6 +44,7 @@ private:
     };
     std::vector<Entry> entries_;
     bool crlf_ = false;
+    bool bom_ = false;  // file started with a UTF-8 BOM; re-emitted on serialize
     std::string trailing_newline_ = "\n";
     int find_section(std::string_view name) const;
     static std::string strip_quotes(std::string_view s);

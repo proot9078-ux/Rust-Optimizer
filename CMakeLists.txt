@@ -1,7 +1,7 @@
-﻿cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.21)
 
 project(RustOptimizer
-        VERSION 8.2.0
+        VERSION 8.5.0
         DESCRIPTION "Rust Optimizer - external performance engine for RUST and FORTNITE"
         LANGUAGES C CXX RC)
 
@@ -79,15 +79,20 @@ set(RO_CORE_SOURCES
     src/core/cleaner.cpp
     src/core/diagnostics.cpp
     src/core/visuals.cpp
-    src/core/win_repair.cpp
+    src/core/win_repair.cpp 
+    src/core/maintenance.cpp  
+    src/core/deps.cpp         
+    src/core/ai_advisor.cpp   
     src/games/steam.cpp
     src/games/steam_launch.cpp
     src/games/epic.cpp
     src/games/game_finder.cpp
     src/tweaks/ini.cpp
     src/tweaks/rust_tweaks.cpp
+    src/tweaks/wooh_tweaks.cpp
     src/tweaks/fortnite_tweaks.cpp
-    src/tweaks/system_tweaks.cpp
+    src/tweaks/system_tweaks.cpp  
+    src/tweaks/perf_mode.cpp      
     src/tweaks/profiles.cpp
     src/net/http.cpp
     src/net/zip.cpp
@@ -188,11 +193,14 @@ if(RO_BUILD_TESTS)
       tests/test_str.cpp
       tests/test_fs.cpp
       tests/test_ini.cpp
+      tests/test_wooh.cpp         
+      tests/test_perf_mode.cpp     
       tests/test_steam.cpp
       tests/test_steam_launch.cpp
       tests/test_updater.cpp
       tests/test_visuals.cpp
-    tests/test_cleaner.cpp
+      tests/test_cleaner.cpp
+      tests/test_ai.cpp
       third_party/catch_amalgamated.cpp)
   target_include_directories(ro_tests PRIVATE include third_party tests)
   target_link_libraries(ro_tests PRIVATE ro_core)

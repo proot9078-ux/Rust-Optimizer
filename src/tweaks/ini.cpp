@@ -16,6 +16,15 @@ std::string IniFile::strip_quotes(std::string_view s) { return str::unquote(s); 
 
 IniFile IniFile::parse(std::string_view text) {
     IniFile ini;
+    // A UTF-8 BOM would otherwise become part of the first line, so that
+    // "[Optimization]" no longer parses as a section header: every key would be
+    // treated as missing and appended as a duplicate. Strip it and remember to
+    // write it back.
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+        static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
+        ini.bom_ = true;
+        text.remove_prefix(3);
+    }
     const std::string normalised = str::normalise_newlines(text);
     ini.crlf_ = text.find("\r\n") != std::string_view::npos;
     ini.trailing_newline_ = normalised.empty() || normalised.back() == '\n' ? "\n" : "";
@@ -93,8 +102,13 @@ int IniFile::find_section(std::string_view name) const {
 bool IniFile::set(std::string_view section, std::string_view key, std::string_view value) {
     for (auto& e : entries_) {
         if (e.is_kv && str::iequals(e.section_name, section) && str::iequals(e.key, key)) {
-            if (e.value == value) return false;
+            // Compare the semantic value: an existing `Key="true"` must not be
+            // rewritten to `Key=true` on every apply just because of the quotes.
+            if (strip_quotes(e.value) == value) return false;
             e.value = std::string(value);
+            // Keep the serialized form in sync with the new value; unchanged
+            // entries keep their original raw line (spacing, inline comments).
+            e.raw = e.key + "=" + e.value;
             return true;
         }
     }
@@ -240,11 +254,18 @@ bool IniFile::set_marked_block(std::string_view section, std::string_view marker
 std::string IniFile::serialize() const {
     const std::string nl = crlf_ ? "\r\n" : "\n";
     std::string out;
+    if (bom_) out += "\xEF\xBB\xBF";
     for (const auto& e : entries_) {
         if (e.is_kv) {
-            out += e.key;
-            out += '=';
-            out += e.value;
+            // Re-use the original line for untouched keys so applying a tweak
+            // does not reformat the whole file (spaces around '=' are kept).
+            if (!e.raw.empty() && e.raw.find('=') != std::string::npos) {
+                out += e.raw;
+            } else {
+                out += e.key;
+                out += '=';
+                out += e.value;
+            }
         } else {
             out += e.raw;
         }
