@@ -104,6 +104,15 @@ The easiest way is the installer:
 Portable alternative: download `RustOptimizer-win64.zip`, extract anywhere and
 run `RustOptimizer.exe`.
 
+### Fully portable folder (no installation, no traces)
+
+Put an empty `portable.txt` next to `RustOptimizer.exe`. In this mode all
+settings, logs, backups and `.rop` profiles are stored in the `data` subfolder
+next to the executable, and no desktop or Start-menu shortcuts are created. The
+whole folder can be zipped, copied to another PC (or a USB stick) and started
+immediately; nothing is written to `%LOCALAPPDATA%` and nothing needs to be
+installed. Delete the folder to uninstall.
+
 Optional: run as administrator to unlock the standby-list purge.
 
 ## Build from source

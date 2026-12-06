@@ -37,4 +37,5 @@ CMakeCache.txt
 # Local runtime data (never part of the repo)
 state.xml
 rust-optimizer.log
+/data/
 installer/defines.nsh
