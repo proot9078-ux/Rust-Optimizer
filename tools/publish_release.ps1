@@ -45,7 +45,7 @@ $portZip = Join-Path $work "RustOptimizer-$Version-portable.zip"
 Compress-Archive -Path (Join-Path $portDir "*") -DestinationPath $portZip -CompressionLevel Optimal
 
 # --- checksums (names must match the assets exactly) -----------------------
-$sums = Join-Path $work "SHA256SUMS"
+$sums = Join-Path $work "SHA256SUMS.txt"
 $lines = foreach ($f in @($updZip, $portZip)) {
     $hash = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLowerInvariant()
     "$hash  $(Split-Path -Leaf $f)"
@@ -56,7 +56,7 @@ Set-Content -Path $sums -Value $lines -Encoding ASCII
 $notes = "Rust Optimizer $Version"
 $changelog = Join-Path $root "CHANGELOG.md"
 if (Test-Path $changelog) {
-    $text = Get-Content $changelog -Raw
+    $text = Get-Content $changelog -Raw -Encoding UTF8
     $pattern = "(?ms)^##\s+$([regex]::Escape($Version)).*?(?=^##\s|\z)"
     if ($text -match $pattern) { $notes = $Matches[0].Trim() }
 }
@@ -92,21 +92,53 @@ try {
     Write-Host "Release $tag already exists (id $($release.id)) - adding missing assets"
 } catch {
     $body = @{ tag_name = $tag; name = "Rust Optimizer $Version"; body = $notes; draft = $false; prerelease = $false } | ConvertTo-Json
-    $release = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 60
+    $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($body)
+    $release = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bodyBytes -TimeoutSec 60
     Write-Host "Created release $tag (id $($release.id))"
 }
 
 $existing = @{}
 foreach ($a in $release.assets) { $existing[$a.name] = $true }
 
+# Refresh the notes on every run so re-published releases never keep stale text.
+$patch = @{ name = "Rust Optimizer $Version"; body = $notes } | ConvertTo-Json
+$patchBytes = [System.Text.Encoding]::UTF8.GetBytes($patch)
+Invoke-RestMethod -Method Patch -Uri "$api/releases/$($release.id)" -Headers $headers -ContentType "application/json; charset=utf-8" -Body $patchBytes -TimeoutSec 60 | Out-Null
+
 foreach ($asset in @(
         @($updZip, "application/zip"),
-        @($portZip, "application/zip"),
-        @($sums, "text/plain"))) {
+        @($portZip, "application/zip"))) {
     $path = $asset[0]
     $name = Split-Path -Leaf $path
-    if ($existing.ContainsKey($name)) { Write-Host "  $name already attached"; continue }
+    if ($existing.ContainsKey($name)) {
+        Write-Host "  $name already attached"
+        continue
+    }
     Upload-Asset $release.id $path $asset[1]
 }
+
+# Checksums must cover every downloadable file that is actually attached (CI may
+# add the installer and its own archives), so hash the release assets themselves.
+$release = Invoke-RestMethod -Uri "$api/releases/tags/$tag" -Headers $headers -TimeoutSec 30
+$hashLines = @()
+foreach ($a in $release.assets) {
+    if ($a.name -match '^SHA256SUMS(\.txt)?$') { continue }
+    $tmp = Join-Path $work ("hash_" + $a.name)
+    Invoke-WebRequest -Uri $a.browser_download_url -OutFile $tmp -UseBasicParsing
+    $hash = (Get-FileHash -Algorithm SHA256 -Path $tmp).Hash.ToLowerInvariant()
+    Remove-Item $tmp -Force
+    $hashLines += "$hash  $($a.name)"
+}
+Set-Content -Path $sums -Value $hashLines -Encoding ASCII
+Write-Host "Checksums:"; $hashLines | ForEach-Object { Write-Host "  $_" }
+
+# Replace any previous checksum file: two copies confuse the updater.
+foreach ($a in @($release.assets)) {
+    if ($a.name -match '^SHA256SUMS(\.txt)?$') {
+        Invoke-RestMethod -Method Delete -Uri "$api/releases/assets/$($a.id)" -Headers $headers -TimeoutSec 30 | Out-Null
+        Write-Host "  removed old $($a.name)"
+    }
+}
+Upload-Asset $release.id $sums "text/plain"
 
 Write-Host "Done: https://github.com/$Repo/releases/tag/$tag"
