@@ -25,7 +25,7 @@ PowerShell runtime, no external dependencies.
 
 | Page | What it does |
 |---|---|
-| **Обзор** | Hardware summary, detected game paths, **МАКСИМУМ ПРОИЗВОДИТЕЛЬНОСТИ ПК** (one click, no game launch: max-performance Windows profile, max monitor refresh, GPU max, caches, game configs, picture), **БУСТ FPS** (clean every cache, apply everything, launch RUST, close itself), autopilot, game launch, standby purge |
+| **Обзор** | Hardware summary, the derived tuning profile (RAM → `gc.buffer`, `-maxMem`, texture pool, render scale), detected game paths, **МАКСИМУМ ПРОИЗВОДИТЕЛЬНОСТИ ПК** (one click, no game launch: max-performance Windows profile, max monitor refresh, GPU max, caches, game configs, picture), **БУСТ FPS** (clean every cache, apply everything, launch RUST, close itself), autopilot, game launch, standby purge |
 | **ИИ-Аудит** | Offline rule-based advisor: checks hardware, RAM, power plan, max-performance profile, HAGS, Game DVR/Mode, monitor refresh, GPU, disk space and runtime dependencies, then applies every safe fix (reversible). Buttons: full audit, install missing VC++/DirectX/.NET via `winget`, clean the optimizer's own cache now. Toggles: self-clean after every use, auto-install dependencies on start |
 | **RUST** | `client.cfg` tweaks (grass, SSAA, shadows, VSync, pixel light, DOF, motion blur, parallax, light shafts, chromatic aberration, quality sliders, decals, occlusion culling, GC buffer), Steam Launch Options writer (`localconfig.vdf`) with revert, picture presets + NVIDIA panel shortcut, `.rop` profile import/export |
 | **WOOHPROJECT** | `booster_config.cfg` `[Optimization]` tweaks (weather, shadows, grass, sky, water reflections, SSS, decals, particles, physics, terrain, texture budget/mode, LOD, potato mode, process priority, VSync, timer resolution, game threads, render scale), direct client launch, backup + revert, `.rop` profile import/export |
@@ -66,6 +66,10 @@ Every change is reversible:
 ## Safety
 
 * No injection, no hooks, no memory reads/writes, no overlays.
+* RUST tweaks only edit `client.cfg` and Steam's own `localconfig.vdf`; grass,
+  volumetric clouds and volumetric fog are switched off through documented
+  game cvars, which Easy Anti-Cheat sees as ordinary config — the Zero-Ban
+  policy is unchanged by the graphics changes.
 * Priorities are capped at `HIGH_PRIORITY_CLASS`; `REALTIME` is never used.
 * No `system()` / `cmd.exe` calls — only `CreateProcessW` with
   `CREATE_NO_WINDOW`.
@@ -87,11 +91,18 @@ Every change is reversible:
 
 ## Install
 
-1. Download `RustOptimizer-win64.zip` from
+The easiest way is the installer:
+
+1. Download `RustOptimizer-Setup-<version>.exe` from
    [Releases](https://github.com/proot9078-ux/Rust-Optimizer/releases/latest).
-2. Extract anywhere and run `RustOptimizer.exe`.
+2. Run it — no administrator rights required. It installs into
+   `%LOCALAPPDATA%\Programs\RustOptimizer`, creates desktop and Start-menu
+   shortcuts and registers a normal uninstaller.
 3. Press **Найти игры** — Steam/Epic installs are located through the registry,
    `libraryfolders.vdf`, `appmanifest_252490.acf` and Epic manifests.
+
+Portable alternative: download `RustOptimizer-win64.zip`, extract anywhere and
+run `RustOptimizer.exe`.
 
 Optional: run as administrator to unlock the standby-list purge.
 

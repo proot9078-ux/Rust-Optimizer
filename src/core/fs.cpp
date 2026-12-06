@@ -193,7 +193,17 @@ fs::path local_appdata() {
     return fs::temp_directory_path();
 }
 
-fs::path data_dir() { return local_appdata() / L"RustOptimizer"; }
+fs::path data_dir() {
+    if (portable_mode()) return exe_dir() / L"data";
+    return local_appdata() / L"RustOptimizer";
+}
+
+bool portable_mode() {
+    const auto dir = exe_dir();
+    if (dir.empty()) return false;
+    std::error_code ec;
+    return fs::exists(dir / L"portable.txt", ec) || fs::exists(dir / L"portable.flag", ec);
+}
 fs::path log_dir() { return data_dir() / L"logs"; }
 fs::path backup_root() { return data_dir() / L"backups"; }
 fs::path profile_dir() { return data_dir() / L"profiles"; }

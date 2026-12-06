@@ -28,9 +28,13 @@ std::vector<fs::path> list_dir_recursive(const fs::path& p, int max_depth = 3,
 // "2026-11-15_18-04-05" local time stamp, safe for file names.
 std::string time_stamp();
 
-// Self-contained locations under %LOCALAPPDATA%\RustOptimizer.
+// Self-contained locations. With `portable.txt` (or `portable.flag`) next to the
+// executable everything is stored in `<exe dir>\data`, so the whole folder can be
+// zipped, moved to another PC and used without installation. Otherwise data lives
+// under %LOCALAPPDATA%\RustOptimizer.
 fs::path local_appdata();
-fs::path data_dir();      // ...\RustOptimizer
+bool portable_mode();
+fs::path data_dir();      // ...\RustOptimizer or <exe>\data
 fs::path log_dir();       // ...\RustOptimizer\logs
 fs::path backup_root();   // ...\RustOptimizer\backups
 fs::path profile_dir();   // ...\RustOptimizer\profiles

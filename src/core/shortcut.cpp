@@ -99,6 +99,9 @@ bool create_start_menu(const std::filesystem::path& exe, std::string* error) {
 
 bool ensure(const std::filesystem::path& exe) {
     if (exe.empty()) return false;
+    // Portable builds are meant to live in one folder: no shortcuts are written
+    // to the desktop or Start menu.
+    if (fsx::portable_mode()) return true;
     std::string err;
     const bool desktop = create_desktop(exe, &err);
     if (!desktop) log::warn("shortcut: desktop failed: " + err);

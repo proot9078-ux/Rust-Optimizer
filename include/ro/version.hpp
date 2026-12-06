@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 // Central application identity. Version comes from CMake (RO_VERSION).
 #ifndef RO_VERSION
 #define RO_VERSION "8.5.0"
